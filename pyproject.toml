@@ -11,7 +11,7 @@ include = ["LICENSE"]
 
 [project]
 name = "agent-tool-parser"
-version = "0.2.0"
+version = "0.2.1"
 description = "High-performance dual-engine (Rust + Python) tool call parser for DeepSeek R1/V3, Claude 3.7, Qwen 2.5, Llama 3, OpenAI & ReAct formats with auto-repair and zero dependencies."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -50,7 +50,6 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/inboost-dev/agent-tool-parser"
-Documentation = "https://inboost-dev.github.io/agent-tool-parser/"
 Repository = "https://github.com/inboost-dev/agent-tool-parser.git"
 Issues = "https://github.com/inboost-dev/agent-tool-parser/issues"
 Changelog = "https://github.com/inboost-dev/agent-tool-parser/blob/main/CHANGELOG.md"

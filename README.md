@@ -1,77 +1,81 @@
-# agent-tool-parser ⚡
+# agent-tool-parser
 
-[![Documentation](https://img.shields.io/badge/docs-interactive%20playground-blueviolet.svg)](https://inboost-dev.github.io/agent-tool-parser/)
-[![PyPI version](https://img.shields.io/badge/pypi-v0.2.0-blue.svg)](https://pypi.org/project/agent-tool-parser/)
+[![PyPI version](https://img.shields.io/badge/pypi-v0.2.1-blue.svg)](https://pypi.org/project/agent-tool-parser/)
 [![Python](https://img.shields.io/badge/python-3.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](https://pypi.org/)
-[![Crates.io](https://img.shields.io/badge/crates.io-v0.2.0-orange.svg)](https://crates.io/crates/agent-tool-parser-core)
+[![Crates.io](https://img.shields.io/badge/crates.io-v0.2.1-orange.svg)](https://crates.io/crates/agent-tool-parser-core)
 [![Rust](https://img.shields.io/badge/rust-1.75%2B-red.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)]()
-[![Speed](https://img.shields.io/badge/latency-%3C0.05ms-orange.svg)]()
 
-**High-performance tool-call extraction, schema sanitization, and cross-provider bridge for NI/AI.**  
-Dual-engine architecture (compiled Rust core with PyO3 acceleration + pure-Python fallback). **Zero external runtime dependencies.** Sub-0.05 millisecond latency.
+Extracts tool calls from LLM text, repairs broken JSON, sanitizes tool schemas, and translates wire formats across OpenAI, Anthropic, Gemini, and MCP.
+
+Runs in pure Python with zero runtime dependencies, or uses the compiled Rust extension (PyO3) when installed. Also ships C-ABI, Go (`cgo`), and WebAssembly bindings.
+
+> Agent-readable index: see [llms.txt](llms.txt) for exact signatures, types, and file paths.
 
 ---
 
-## Quickstart (30 Seconds)
-
-### Installation
+## Install
 
 ```bash
-# Pure-Python standard install (zero external dependencies)
 pip install agent-tool-parser
-
-# Optional extras:
-pip install "agent-tool-parser[all]"      # installs orjson and json-repair
-pip install "agent-tool-parser[fast]"     # installs orjson for accelerated pure-Python JSON
 ```
 
-### 3-Line Example
+Optional extras:
+
+```bash
+pip install "agent-tool-parser[fast]"   # adds orjson for faster pure-Python JSON
+pip install "agent-tool-parser[all]"    # adds orjson and json-repair
+```
+
+---
+
+## 3-Line Example
 
 ```python
 from agent_tool_parser import parse_tool_call
 
-# Handles reasoning tokens, DSML markup, XML tags, and unquoted parameters automatically:
 raw_output = """
 <think>Checking test suite before creating commit...</think>
 <｜tool call begin｜>function=bash<｜tool sep｜>{"command": "pytest tests/"}<｜tool call end｜>
 """
 
 call = parse_tool_call(raw_output)
-print(call.name)  # 'bash'
-print(call.args)  # {'command': 'pytest tests/'}
-print(call.is_verification)  # True (automatically identifies test and verification commands!)
+print(call.name)             # "bash"
+print(call.args)             # {"command": "pytest tests/"}
+print(call.is_verification)  # True
 ```
 
 ---
 
-## Cheatsheet for NI/AI
+## Quick Lookup (Humans & Coding Agents)
 
-Fast lookup table for NI/AI (Claude Code, Cursor, Copilot, Antigravity):
-
-| Goal / Task | Function / Class | Input Type | Output Type | Latency |
-| :--- | :--- | :--- | :--- | :---: |
-| **Extract 1 tool call** | `parse_tool_call(text)` | `str` | `ToolCall(name, args)` | < 0.05 ms |
-| **Extract all calls (safe)** | `try_parse_tool_calls(text)` | `str` | `list[ToolCall]` (empty if none) | < 0.05 ms |
-| **Stream token-by-token** | `StreamingToolParser().feed(chunk)` | `str` | `list[StreamEvent]` | < 0.005 ms |
-| **Fix Gemini 400 Bad Request** | `sanitize_tool_schema_for_gemini(schema)` | `dict` (JSON Schema) | `dict` (Gemini-compliant) | < 0.01 ms |
-| **OpenAI Strict Mode** | `sanitize_tool_schema_for_openai(schema, strict=True)` | `dict` | `dict` (additionalProperties=False) | < 0.01 ms |
-| **Translate Request** | `translate_request(req, from_fmt, to_fmt)` | `dict` | `dict` (OpenAI ↔ Claude ↔ Gemini) | < 0.02 ms |
-| **Translate Response** | `translate_response(resp, from_fmt, to_fmt)` | `dict` | `dict` | < 0.01 ms |
-| **Translate SSE Stream Line** | `create_streaming_transformer(...).transform_sse_line(line)` | `str` (SSE line) | `list[str]` (target SSE lines) | < 0.005 ms |
-| **Bridge to MCP Tool Call** | `to_mcp_tool_call(output)` | `str \| dict` | `{"jsonrpc": "2.0", "method": "tools/call", ...}` | < 0.01 ms |
-| **Convert Tool Result to MCP** | `to_mcp_call_result(content, is_error=False)` | `Any` | `{"content": [...], "isError": bool}` | < 0.005 ms |
-| **A2A Audit & Metadata Headers** | `ToolMetadata(...).to_headers()` | `ToolMetadata` | `dict[str, str]` (`x-a2a-*`) | < 0.005 ms |
-| **Preserve KV-Cache** | `canonicalize_tool_calls(tool_calls)` | `list[dict]` | `list[dict]` (sorted keys & items) | < 0.01 ms |
-| **Repair Broken JSON** | `safe_json_loads(corrupt_str)` | `str` | `dict \| list` | < 0.01 ms |
+| Task | Function / Class | Signature / Input | Return Value |
+| :--- | :--- | :--- | :--- |
+| Parse 1 call (strict) | `parse_tool_call` | `(text: str, *, allowed_tools=None) -> ToolCall` | `ToolCall` or raises `ToolError` |
+| Parse all calls (strict) | `parse_tool_calls` | `(text: str, *, allowed_tools=None) -> list[ToolCall]` | `list[ToolCall]` or raises `ToolError` |
+| Parse 1 call (safe) | `try_parse_tool_call` | `(text: str, *, allowed_tools=None) -> ToolCall \| None` | `ToolCall` or `None` |
+| Parse all calls (safe) | `try_parse_tool_calls` | `(text: str, *, allowed_tools=None) -> list[ToolCall]` | `list[ToolCall]` (`[]` if none) |
+| Stream tokens | `StreamingToolParser` | `.feed(chunk: str) -> list[StreamEvent]` | Events (`text`, `thinking`, `tool_call_*`) |
+| Repair broken JSON | `safe_json_loads` | `(s: str, default=None) -> Any` | Parsed JSON or `default` |
+| Fix Gemini schemas | `sanitize_tool_schema_for_gemini` | `(schema: dict) -> dict` | Gemini-safe JSON Schema |
+| Enforce OpenAI strict | `sanitize_tool_schema_for_openai` | `(schema: dict, strict: bool = True) -> dict` | Strict JSON Schema |
+| Translate request | `translate_request` | `(payload, from_format, to_format, ...)` | Translated request `dict` |
+| Translate response | `translate_response` | `(payload, from_format, to_format, ...)` | Translated response `dict` |
+| Translate SSE line | `create_streaming_transformer` | `(from_format, to_format).transform_sse_line(line)` | `list[str]` SSE lines |
+| Bridge to MCP call | `to_mcp_tool_call` | `(output: str \| dict) -> dict` | MCP JSON-RPC 2.0 `tools/call` |
+| Format MCP result | `to_mcp_call_result` | `(content: Any, is_error: bool = False) -> dict` | MCP `CallToolResult` |
+| A2A audit headers | `ToolMetadata.to_headers` | `(prefix: str = "x-a2a-") -> dict[str, str]` | Sanitized HTTP headers |
+| Stabilize KV-cache | `canonicalize_tool_calls` | `(tool_calls: list[dict]) -> list[dict]` | Sorted-key `tool_calls` |
+| Classify tool action | `categorize_tool` | `(name: str, args: dict \| None = None)` | `ToolCategory` enum |
 
 ---
 
-## Core Capabilities & Practical Recipes
+## Common Workflows
 
-### 1. Extract & Repair Tool Calls from Any Model
-Open-weights models (DeepSeek R1/V3, Qwen 2.5, Llama 3) and API aggregators often output mixed text containing chain-of-thought (`<think>...</think>`), XML tags, AST function calls, or unescaped quotes in shell scripts. `agent-tool-parser` extracts clean structured data deterministically:
+### 1. Extract Tool Calls from Mixed Model Output
+
+Models often emit chain-of-thought blocks (`<think>...</think>`), XML tags, Python-style calls, or unescaped quotes inside shell commands.
 
 ```python
 from agent_tool_parser import try_parse_tool_calls
@@ -84,19 +88,20 @@ Evaluating file modifications.
 </tool_use>
 """
 
-calls = try_parse_tool_calls(raw_output)
-for call in calls:
-    print(f"Tool: {call.name}")
-    print(f"Args: {call.args}")
+for call in try_parse_tool_calls(raw_output):
+    print(call.name, call.args)
 ```
 
-### 2. Token-by-Token Event Streaming (SSE & Real-Time Sandboxing)
-Feed tokens one by one as they arrive from an inference stream. Receive instant events for text, thoughts, early tool starts, argument deltas, and completed calls:
+Pass `allowed_tools={"read_file", "edit_file"}` to ignore any tool name outside your allowlist.
+
+### 2. Stream Events Token-by-Token
+
+Feed token chunks as they arrive from an inference stream. `StreamingToolParser` emits events as soon as a tool name appears, so you can warm up a sandbox or ask for user approval before arguments finish generating.
 
 ```python
 from agent_tool_parser import StreamingToolParser
 
-parser = StreamingToolParser()
+parser = StreamingToolParser(allowed_tools={"bash", "read_file"})
 
 async for chunk in model_token_stream:
     for event in parser.feed(chunk.text):
@@ -105,32 +110,29 @@ async for chunk in model_token_stream:
         elif event.is_thinking:
             await stream_thoughts_to_ui(event.thinking)
         elif event.is_tool_call_started:
-            # Low latency win: warm up sandbox or request NI confirmation
-            # before argument generation finishes!
             await prepare_sandbox(event.tool_name)
         elif event.is_tool_call_arguments_chunk:
             await stream_argument_delta(event.delta)
         elif event.is_tool_call_completed:
             await dispatch_tool_execution(event.tool_call)
 
-# Recover any truncated calls if generation cut off mid-stream:
+# Flush any truncated call if the stream ended mid-generation:
 for event in parser.finish():
     if event.is_tool_call_completed:
         await dispatch_tool_execution(event.tool_call)
 ```
 
-### 3. Universal Provider Translation (OpenAI ↔ Anthropic ↔ Gemini)
-Zero-dependency $O(N)$ canonical translation for requests, responses, and real-time SSE lines. Ideal for API gateways and reverse proxies (e.g. `inboost-ai-proxy`, LiteLLM, FastAPI middleware):
+### 3. Translate Between OpenAI, Anthropic, and Gemini
+
+Translate requests, responses, and SSE stream lines without extra SDKs. Works with built-in provider aliases (`copilot`, `cursor`, `opencode`, `deepseek`, `mistral`, `vllm`, `ollama`, `azure`).
 
 ```python
 from agent_tool_parser import (
     translate_request,
     translate_response,
     create_streaming_transformer,
-    ProtocolRegistry,
 )
 
-# 1. Translate Request: OpenAI format -> Google Gemini format
 gemini_req = translate_request(
     openai_request,
     from_format="openai",
@@ -138,7 +140,6 @@ gemini_req = translate_request(
     override_model="gemini-2.5-pro",
 )
 
-# 2. Translate Response: Gemini format -> OpenAI ChatCompletion format
 openai_resp = translate_response(
     gemini_resp,
     from_format="gemini",
@@ -146,30 +147,29 @@ openai_resp = translate_response(
     model="gpt-4o",
 )
 
-# 3. Stream SSE lines on the fly (300,000 chunks/sec):
-transformer = create_streaming_transformer(from_format="gemini", to_format="openai", model="gpt-4o")
-for output_sse_line in transformer.transform_sse_line(incoming_gemini_sse_line):
-    yield output_sse_line
-
-# 4. Use built-in provider presets (copilot, cursor, opencode, deepseek, mistral, azure):
-custom_req = translate_request(req, from_format="claude", to_format="copilot")
+transformer = create_streaming_transformer(
+    from_format="gemini",
+    to_format="openai",
+    model="gpt-4o",
+)
+for out_line in transformer.transform_sse_line(incoming_sse_line):
+    yield out_line
 ```
 
-### 4. Sanitize Tool Schemas (Fix Gemini HTTP 400 & OpenAI Strict)
-Standard JSON Schemas from Pydantic, OpenAPI, or MCP routinely crash Google Gemini with `400 Bad Request` because Gemini rejects `$schema`, `$defs`, `$ref`, `default`, `examples`, and `anyOf`. `agent-tool-parser` provides deterministic schema sanitization:
+### 4. Sanitize Tool Schemas
+
+Pydantic and OpenAPI schemas often trigger `400 Bad Request` on Gemini because Gemini rejects `$schema`, `$defs`, `$ref`, `default`, `examples`, and `anyOf`.
 
 ```python
 from agent_tool_parser import sanitize_tool_schema_for_gemini, sanitize_tool_schema_for_openai
 
-# Resolves $defs/$ref, flattens anyOf, and strips unsupported keys for Gemini:
-safe_gemini_schema = sanitize_tool_schema_for_gemini(raw_pydantic_schema)
-
-# Enforces additionalProperties=False and requires all fields for OpenAI Strict mode:
-safe_openai_schema = sanitize_tool_schema_for_openai(raw_schema, strict=True)
+safe_gemini = sanitize_tool_schema_for_gemini(raw_pydantic_schema)
+safe_openai = sanitize_tool_schema_for_openai(raw_schema, strict=True)
 ```
 
-### 5. Model Context Protocol (MCP) & Agent-to-Agent (A2A) Governance
-Directly bridge model outputs to Anthropic's MCP JSON-RPC specification, convert tool definitions, and attach A2A audit headers across multi-agent handoffs:
+### 5. Bridge to MCP and A2A Headers
+
+Convert raw tool outputs or OpenAI dicts to MCP JSON-RPC 2.0 `tools/call` payloads, and attach `x-a2a-*` metadata headers across agent handoffs.
 
 ```python
 from agent_tool_parser import (
@@ -179,19 +179,13 @@ from agent_tool_parser import (
     ToolMetadata,
 )
 
-# 1. Raw text or OpenAI dict -> MCP JSON-RPC 2.0 tools/call
 mcp_rpc = to_mcp_tool_call(
     '<tool_call>{"name": "read_file", "arguments": {"path": "main.py"}}</tool_call>'
 )
-# -> {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": "main.py"}}}
 
-# 2. Result -> standard MCP CallToolResult:
 mcp_res = to_mcp_call_result({"status": "saved", "bytes": 1024})
-
-# 3. MCP tools/list -> Gemini functionDeclarations (with auto-sanitization):
 gemini_tools = convert_tool_definitions(mcp_tools, from_format="mcp", to_format="gemini")
 
-# 4. A2A Governance & Provenance Headers (audit, approvals, idempotency):
 meta = ToolMetadata(
     caller_agent="agent-supervisor",
     requires_approval=True,
@@ -200,30 +194,29 @@ meta = ToolMetadata(
     custom_annotations={"tenant": "prod-eu"},
 )
 headers = meta.to_headers(prefix="x-a2a-")
-# -> {"x-a2a-caller-agent": "agent-supervisor", "x-a2a-requires-approval": "true", ...}
 ```
 
-### 6. KV-Cache Invariance & Semantic Inspection
-In multi-turn agent loops on vLLM or SGLang, permuted JSON argument keys invalidate prefix KV-caches. Canonicalize tool calls before sending them back to inference, and inspect tool actions for safety policies:
+### 6. Keep KV-Caches Warm and Inspect Actions
+
+Permuted JSON argument keys break prefix KV-caches in vLLM and SGLang. Canonicalize `tool_calls` before appending them back to message history, and inspect `.is_mutation` / `.is_verification` before running commands.
 
 ```python
-from agent_tool_parser import canonicalize_tool_calls, parse_tool_call, ToolCategory
+from agent_tool_parser import canonicalize_tool_calls, parse_tool_call
 
-# 1. Deterministic sorting for KV-cache reuse:
 messages[-1]["tool_calls"] = canonicalize_tool_calls(messages[-1]["tool_calls"])
 
-# 2. Semantic inspection of actions:
 call = parse_tool_call(model_output)
 if call.is_mutation:
-    require_ni_confirmation(call)
+    require_confirmation(call)
 if call.is_verification:
     log_test_run(call)
-print(call.category)  # ToolCategory.EDIT, ToolCategory.TEST, ToolCategory.EXEC, etc.
 ```
+
+Note: chained shell commands (`pytest && rm -rf /`) are flagged as mutations (`is_mutation=True`, `is_verification=False`), not as safe test runs.
 
 ---
 
-## Multi-Language Quickstart
+## Multi-Language Bindings
 
 ### Go (`cgo`)
 
@@ -246,7 +239,7 @@ func main() {
 }
 ```
 
-### Rust (Native Crate)
+### Rust
 
 ```rust
 use agent_tool_parser_core::parse_tool_call;
@@ -279,152 +272,91 @@ int main() {
 
 ## Supported Formats
 
-| Format Specification | Representative Input | Extraction Status |
-| :--- | :--- | :---: |
-| **Anthropic Claude XML** | `<tool_use><name>read_file</name><arguments>{"path": "src/core.py"}</arguments></tool_use>` | Supported |
-| **OpenAI Function Format** | `{"tool_calls": [{"type": "function", "function": {"name": "search", "arguments": "{...}"}}]}` | Supported |
-| **Qwen / Open-Weights XML** | `<function=search>\n<parameter=query>vector</parameter>\n</function>` | Supported |
-| **Container Tag Wrappers** | `<tool_call><function=search>...</function></tool_call>` | Supported |
-| **DeepSeek Native Tokens** | `<｜tool call begin｜>function=bash<｜tool sep｜>{"command": "pytest"}<｜tool call end｜>` | Supported |
-| **DeepSeek DSML** | `<｜DSML｜tool name=search><｜DSML｜parameter name=query>vector</｜DSML｜parameter>` | Supported |
-| **Qwen-Agent Tokens** | `<\|action_start\|><\|action_name\|>run<\|action_args\|>{"script": "main.py"}<\|action_end\|>` | Supported |
-| **Llama 3.1+ Python Tag** | `<\|python_tag\|>bash.call(command="pytest")` | Supported |
-| **Mistral Tool Syntax** | `[TOOL_CALLS] [{"name": "search", "arguments": {"query": "vector"}}]` | Supported |
-| **Python Expression Syntax** | `read_file(path="src/main.py", offset=10)` | Supported |
-| **ReAct Action Notation** | `Action: bash\nAction Input: pytest` | Supported |
-| **Hermes 2/3 XML Markup** | `<tool_call>{"name": "search", "arguments": {"query": "vector"}}</tool_call>` | Supported |
-| **Direct Parameter XML** | `<tool_name>search</tool_name><query>vector</query>` | Supported |
-| **Markdown Fenced JSON** | ````json\n{"tool": "bash", "command": "git status"}\n```` | Supported |
-| **Embedded String CDATA** | `<parameter name="patch"><![CDATA[def test():\n    assert True]]></parameter>` | Supported |
-| **Malformed JSON Repair** | `{'tool': 'bash', 'command': 'pytest', 'verbose': True,}` | Supported |
-| **Thinking Blocks** | `<think>Analyzing context...</think>` | Delimited & Stripped |
+| Format | Example |
+| :--- | :--- |
+| Anthropic XML | `<tool_use><name>read_file</name><arguments>{"path": "src/core.py"}</arguments></tool_use>` |
+| OpenAI JSON | `{"tool_calls": [{"type": "function", "function": {"name": "search", "arguments": "{...}"}}]}` |
+| Qwen / Open-Weights XML | `<function=search><parameter=query>vector</parameter></function>` |
+| Container Tags | `<tool_call><function=search>...</function></tool_call>` |
+| DeepSeek Native | `<｜tool call begin｜>function=bash<｜tool sep｜>{"command": "pytest"}<｜tool call end｜>` |
+| DeepSeek DSML | `<｜DSML｜tool name=search><｜DSML｜parameter name=query>vector</｜DSML｜parameter>` |
+| Qwen-Agent Tokens | `<\|action_start\|><\|action_name\|>run<\|action_args\|>{"script": "main.py"}<\|action_end\|>` |
+| Llama 3.1+ Python Tag | `<\|python_tag\|>bash.call(command="pytest")` |
+| Mistral Tool Calls | `[TOOL_CALLS] [{"name": "search", "arguments": {"query": "vector"}}]` |
+| Python Call Syntax | `read_file(path="src/main.py", offset=10)` |
+| ReAct Notation | `Action: bash\nAction Input: pytest` |
+| Hermes 2/3 XML | `<tool_call>{"name": "search", "arguments": {"query": "vector"}}</tool_call>` |
+| Direct Parameter XML | `<tool_name>search</tool_name><query>vector</query>` |
+| Markdown Fenced JSON | ````json\n{"tool": "bash", "command": "git status"}\n```` |
+| XML CDATA Payloads | `<parameter name="patch"><![CDATA[def test():\n    assert True]]></parameter>` |
+| Malformed JSON | `{'tool': 'bash', 'command': 'pytest', 'verbose': True,}` |
+| Thinking Blocks | `<think>Analyzing context...</think>` (stripped before parsing) |
 
 ---
 
-## Architecture Deep Dive & Trade-offs
+## Why Client-Side Parsing?
 
-### Why Client-Side Parsing?
-
-When extracting structured tool invocations from LLM outputs, teams typically choose between three system boundaries:
-
-| Architectural Dimension | Client-Side Post-Parsing (`agent-tool-parser`) | Logit-Level Constrained Decoding (e.g., XGrammar, Outlines) | Secondary Model Pass (Neural Re-Parser) |
+| Dimension | Client-Side (`agent-tool-parser`) | Constrained Decoding (XGrammar, Outlines) | Secondary LLM Pass |
 | :--- | :--- | :--- | :--- |
-| **Execution Boundary** | Client runtime (post-generation) | Inference engine sampling loop | Secondary inference endpoint or worker |
-| **Inference Engine Access** | Engine-agnostic (processes standard HTTP / REST text streams) | Requires direct access to logits and the sampling pipeline | Requires secondary model invocation or separate service deployment |
-| **Runtime Dependencies** | Python standard library (zero external dependencies) | Inference runtime stack (e.g., PyTorch, CUDA, Triton) | Model inference framework or API client |
-| **Provider API Support** | Compatible with any endpoint returning text (OpenRouter, Groq, Together, etc.) | Incompatible with third-party APIs lacking custom sampler controls | Compatible via sequential API round-trip |
-| **Grammar Enforcement Mechanism** | Deterministic lexical parsing and structural repair | Logit masking via finite-state machine (FSM) during token sampling | Probabilistic generation guided by system prompt |
-| **Format Scope** | Multi-format: XML, DSML, Markdown JSON, Python AST, CDATA blocks | Strictly defined JSON Schemas or context-free grammars (EBNF) | Unconstrained (dependent on secondary model training distribution) |
+| Execution boundary | Client runtime after generation | Inference sampler loop | Extra model request |
+| API compatibility | Any HTTP/REST text stream | Needs direct logit access | Any text endpoint |
+| Dependencies | Python stdlib (0 external deps) | PyTorch / CUDA / inference stack | Extra inference service |
+| Format coverage | XML, DSML, Markdown JSON, Python AST, CDATA | JSON Schema / EBNF grammars | Prompt-dependent |
 
-### Key Trade-offs
-
-1. **Third-Party Inference Endpoints:** When utilizing managed providers (OpenRouter, DeepSeek API, Groq, Fireworks), clients receive serialized text rather than sampler-level logit access. Server-side grammar constraints are simply unavailable.
-2. **Intermediate Reasoning Tokens:** When reasoning models emit unconstrained chain-of-thought blocks (`<think>...</think>`), logit-level grammars must support dynamic transitions between free-form text and structured output schemas. Client-side extraction cleanly separates thoughts from structured payloads.
-3. **Payload Heterogeneity:** Tool calls frequently involve non-JSON payloads, such as multi-line shell scripts, unified diffs, or XML CDATA blocks. Client-side parsers process these delimiters without requiring escape sequences.
+1. **Managed APIs**: Providers like OpenRouter, DeepSeek API, Groq, and Fireworks return text streams without custom logit samplers.
+2. **Reasoning tokens**: Reasoning models emit `<think>...</think>` blocks before tool calls; client-side parsing strips thinking blocks cleanly.
+3. **Code & shell payloads**: Tool arguments often contain multi-line scripts, diffs, or CDATA blocks where strict JSON escaping breaks.
 
 ---
 
-## Dual-Engine Architecture
+## Repository Layout
 
-```
+```text
 agent-tool-parser/
-├── src/agent_tool_parser/          # Pure-Python engine (zero-dependency, no compiler required)
-│   ├── _accelerated.so             # Optional PyO3 compiled native extension
-│   └── __init__.py                 # Transparent runtime dispatch (ACCELERATED flag)
+├── src/agent_tool_parser/          # Pure-Python engine (zero external runtime deps)
+│   ├── _accelerated*.so            # Optional PyO3 compiled extension
+│   └── __init__.py                 # Runtime dispatch (ACCELERATED flag)
 ├── crates/
-│   ├── agent-tool-parser-core/     # High-performance Rust core extraction engine
-│   ├── agent-tool-parser-c/        # C-ABI export & standard C header (agent_tool_parser.h)
-│   ├── agent-tool-parser-py/       # PyO3 bindings with pythonize zero-copy deserialization
-│   └── agent-tool-parser-wasm/     # WebAssembly bindings (wasm-bindgen) for Node.js & browser
-└── bindings/
-    └── go/agenttoolparser/         # Native Go module wrapping C-ABI via cgo
+│   ├── agent-tool-parser-core/     # Rust extraction engine
+│   ├── agent-tool-parser-c/        # C-ABI library & agent_tool_parser.h
+│   ├── agent-tool-parser-py/       # PyO3 Python extension
+│   └── agent-tool-parser-wasm/     # WebAssembly bindings (wasm-bindgen)
+├── bindings/go/agenttoolparser/    # Go cgo wrapper
+├── tests/                          # Python & differential parity tests
+└── llms.txt                        # Compact index for AI coding agents
 ```
 
-- **Parity Guarantee:** Both the pure-Python and Rust core engines pass the exact same validation suite (191 Python unit & parity tests, 102 Rust workspace tests, and 260+ differential parity assertions) covering all supported formats, error handling, parameter aliases, and degenerate/adversarial input texts.
-- **Zero-Compile Fallback:** If the compiled native extension is not present (or when `AGENT_TOOL_PARSER_NO_EXT=1` is set in the environment), the package operates in pure Python with zero external dependencies.
-- **Compiled Acceleration:** When the compiled extension is available, parsing execution occurs entirely in compiled native code with sub-0.05 ms latency.
+- **Pure-Python fallback**: Set `AGENT_TOOL_PARSER_NO_EXT=1` (or omit the `.so`) to force the pure-Python engine.
+- **Test coverage**: 202 Python unit and parity tests (run in both native PyO3 and pure-Python modes), 107 Rust workspace tests, and 9 Go C-ABI tests.
 
 ---
 
-## API Reference
+## Performance
 
-### Functional Interface
-- `parse_tool_call(text: str) -> ToolCall`: Extracts a single tool call from text. Raises `ToolError` if no valid structure is recognized.
-- `parse_tool_calls(text: str) -> list[ToolCall]`: Extracts all tool calls present in the text. Raises `ToolError` if none detected.
-- `try_parse_tool_call(text: str) -> Optional[ToolCall]`: Non-raising variant. Returns `None` if no invocation is detected.
-- `try_parse_tool_calls(text: str) -> list[ToolCall]`: Non-raising variant. Returns empty list `[]` if no invocations detected.
-- `safe_json_loads(s: str, default: Any = None) -> Any`: Standalone utility for resilient JSON decoding (resolves trailing commas, single quotes, unclosed brackets).
+Measured on Python 3.12 (AMD EPYC, single thread):
 
-### Schema Sanitization & MCP
-- `sanitize_tool_schema_for_gemini(schema: dict) -> dict`: Inlines `$defs`/`$ref`, flattens `anyOf`, and strips unsupported keys (`$schema`, `default`, `examples`, `additionalProperties`) preventing Google Gemini HTTP 400.
-- `sanitize_tool_schema_for_openai(schema: dict, strict: bool = True) -> dict`: Enforces `additionalProperties: False` and adds all properties to `required` for OpenAI Structured Outputs.
-- `to_mcp_tool_call(output: str | dict) -> dict`: Extracts tool call and returns standard MCP JSON-RPC 2.0 `tools/call`.
-- `to_mcp_call_result(content: Any, is_error: bool = False) -> dict`: Creates standard MCP `CallToolResult`.
-- `convert_tool_definitions(tools, from_format, to_format) -> list[dict]`: Bidirectional schema conversion across OpenAI, Anthropic, Gemini, and MCP.
-- `convert_tool_calls(calls, from_format, to_format) -> list[dict]`: Converts tool invocations across ecosystems.
-- `convert_tool_results(results, from_format, to_format) -> list[dict]`: Converts tool execution outcomes across ecosystems.
-
-### Cross-Provider Translation
-- `translate_request(payload, from_format, to_format, override_model=None) -> dict`: Translates requests between OpenAI, Anthropic, Gemini, and registered aliases.
-- `translate_response(payload, from_format, to_format, model=None) -> dict`: Translates responses, preserving text, tool calls, thinking blocks, and errors.
-- `create_streaming_transformer(from_format, to_format, model=None) -> StreamingProtocolTransformer`: Creates real-time SSE line transformer.
-
-### KV-Cache & Semantic Inspection
-- `canonicalize_tool_calls(tool_calls: list[dict]) -> list[dict]`: Deterministically sorts argument keys and tool call arrays for prefix KV-cache reuse.
-- `categorize_tool(name: str, args: dict = None) -> ToolCategory`: Classifies into `EDIT`, `EXEC`, `READ`, `SEARCH`, `TEST`, `SUBMIT`, `L0_ACCEL`.
-- `ToolCall.is_mutation`: `True` if tool mutates files or code.
-- `ToolCall.is_verification`: `True` if tool runs tests or assertion checks.
-
----
-
-## Performance Characteristics
-
-Measurements conducted on Python 3.12 (AMD EPYC, single execution thread):
-
-| Evaluation Scenario | Average Latency | Throughput |
+| Operation | Average Latency | Throughput |
 | :--- | :---: | :---: |
-| Request Translation (`translate_request`) | **0.017 ms** | ~58,000 ops / sec |
-| Streaming Chunk Translation (`transform_chunk`) | **0.003 ms** | ~300,000 chunks / sec |
-| DSML Markup Extraction | **0.038 ms** | ~26,000 calls / sec |
-| DeepSeek Delimiter Parsing | **0.024 ms** | ~41,000 calls / sec |
-| Markdown & Malformed JSON Repair | **0.015 ms** | ~65,000 calls / sec |
-
----
-
-## Automated Testing & CI
-
-All pull requests and commits are continuously validated across runtimes in GitHub Actions:
-- **Python Multi-Version Matrix:** Python 3.9, 3.10, 3.11, 3.12, 3.13 running `ruff`, `mypy`, and the complete 191-test suite under pure-Python fallback (`AGENT_TOOL_PARSER_NO_EXT=1`).
-- **Rust Core & Multi-Language Bindings:** `cargo test --workspace` (102 unit, integration, degenerate, and benchmark tests).
-- **Parity Verification:** Dual-engine differential verification (`tests/test_parity.py` with 260+ assertions).
+| `translate_request` | 0.017 ms | ~58,000 ops/sec |
+| `transform_chunk` | 0.003 ms | ~300,000 chunks/sec |
+| DSML markup extraction | 0.038 ms | ~26,000 calls/sec |
+| DeepSeek delimiter parsing | 0.024 ms | ~41,000 calls/sec |
+| Markdown & malformed JSON repair | 0.015 ms | ~65,000 calls/sec |
 
 ---
 
 ## Contributing
 
-We welcome contributions to `agent-tool-parser`. Because the project maintains dual implementations (pure-Python reference and compiled Rust core), all pull requests modifying parsing heuristics, format extractors, or cleaner rules must provide synchronized changes across both engines.
-
-See our [**Contributing Guide (CONTRIBUTING.md)**](CONTRIBUTING.md) for full instructions and checklists.
-
----
+Changes to parsing rules, format extractors, or cleaners must be applied to both the pure-Python reference engine and the Rust core (`crates/agent-tool-parser-core/`). See [CONTRIBUTING.md](CONTRIBUTING.md) for commit sign-off (`git commit -s`), linting, and test commands.
 
 ## Acknowledgments
 
-Special thanks to community contributors:
-- [@Rexllnia](https://github.com/Rexllnia) (SakikoTogawa) — for reporting and contributing the UTF-8 multi-byte character boundary fix ([#2](https://github.com/inboost-dev/agent-tool-parser/issues/2), [#3](https://github.com/inboost-dev/agent-tool-parser/pull/3)), which inspired and paved the way for the full CJK and multilingual Unicode parsing engine in v0.2.0.
+- [@Rexllnia](https://github.com/Rexllnia) (SakikoTogawa) for reporting and contributing the UTF-8 multi-byte character boundary fix ([#2](https://github.com/inboost-dev/agent-tool-parser/issues/2), [#3](https://github.com/inboost-dev/agent-tool-parser/pull/3)), which led to full CJK and multilingual Unicode support in v0.2.0.
 
----
+## Security & Disclaimer
 
-## Security & Execution Disclaimer
-
-`agent-tool-parser` is strictly a **passive lexical and structural parser**. It does not validate, authenticate, sandbox, or execute tool calls, shell commands, or arbitrary parameters emitted by language models. Parsed tool calls must **never** be executed directly without strict downstream input validation, authorization checks, and process isolation.
-
-See our full [**Legal & Execution Disclaimer (DISCLAIMER.md)**](DISCLAIMER.md).
-
----
+`agent-tool-parser` is a **passive text parser**. It does not validate permissions, sandbox processes, or execute parsed commands. Always validate tool names, schemas, and arguments before execution. See [SECURITY.md](SECURITY.md) and [DISCLAIMER.md](DISCLAIMER.md).
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE) - see the [LICENSE](LICENSE) file for details.
-
-Copyright (c) 2026 InBoost Team.
+MIT License — see [LICENSE](LICENSE). Copyright (c) 2026 InBoost Team.

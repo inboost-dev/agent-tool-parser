@@ -7,7 +7,7 @@ OpenAI tool calls, and Anthropic tool use schemas.
 from __future__ import annotations
 
 import json
-import time
+import uuid
 from typing import Any
 
 
@@ -25,7 +25,7 @@ def gemini_to_openai_tool_calls(parts: list[dict[str, Any]]) -> list[dict[str, A
             args_str = json.dumps(args) if isinstance(args, dict) else str(args)
             tool_calls.append(
                 {
-                    "id": f"call_{name}_{idx}_{int(time.time())}",
+                    "id": f"call_{uuid.uuid4().hex[:12]}",
                     "type": "function",
                     "function": {
                         "name": name,
@@ -51,7 +51,7 @@ def gemini_to_anthropic_tool_use_blocks(parts: list[dict[str, Any]]) -> list[dic
             blocks.append(
                 {
                     "type": "tool_use",
-                    "id": f"toolu_{name}_{idx}_{int(time.time())}",
+                    "id": f"toolu_{uuid.uuid4().hex[:12]}",
                     "name": name,
                     "input": args if isinstance(args, dict) else {},
                 }

@@ -4,10 +4,7 @@
 #![allow(unexpected_cfgs)]
 #![allow(clippy::useless_conversion)]
 
-use agent_tool_parser_core::{
-    cleaners, parse_tool_call as core_parse_call, parse_tool_calls as core_parse_calls,
-    ToolParser as CoreToolParser, ToolParserConfig,
-};
+use agent_tool_parser_core::{cleaners, ToolParser as CoreToolParser, ToolParserConfig};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -167,32 +164,197 @@ impl PyToolCall {
     }
 }
 
-#[pyfunction]
-fn parse_tool_call(text: &str) -> PyResult<PyToolCall> {
-    core_parse_call(text)
-        .map(PyToolCall::from_core)
-        .map_err(|e| ToolError::new_err(e.message))
+fn extract_string_set(obj: Option<Bound<'_, PyAny>>) -> PyResult<Option<HashSet<String>>> {
+    let Some(any) = obj else {
+        return Ok(None);
+    };
+    let iter = any.iter()?;
+    let mut set = HashSet::new();
+    for item in iter {
+        let s: String = item?.extract()?;
+        set.insert(s);
+    }
+    Ok(Some(set))
+}
+
+fn build_parser_config(
+    allowed_tools: Option<Bound<'_, PyAny>>,
+    tool_aliases: Option<HashMap<String, String>>,
+    param_aliases: Option<HashMap<String, String>>,
+    code_param_keys: Option<Bound<'_, PyAny>>,
+    strip_thinking: bool,
+    allow_shell_fallback: bool,
+) -> PyResult<ToolParserConfig> {
+    let mut config = ToolParserConfig::default();
+    if let Some(at) = extract_string_set(allowed_tools)? {
+        config.allowed_tools = Some(at);
+    }
+    if let Some(ta) = tool_aliases {
+        for (k, v) in ta {
+            config
+                .tool_aliases
+                .insert(k.to_lowercase(), v.to_lowercase());
+        }
+    }
+    if let Some(pa) = param_aliases {
+        for (k, v) in pa {
+            config.param_aliases.insert(k.to_lowercase(), v);
+        }
+    }
+    if let Some(cp) = extract_string_set(code_param_keys)? {
+        config.code_param_keys = cp;
+    }
+    config.strip_thinking = strip_thinking;
+    config.allow_shell_fallback = allow_shell_fallback;
+    Ok(config)
 }
 
 #[pyfunction]
-fn parse_tool_calls(text: &str) -> PyResult<Vec<PyToolCall>> {
-    core_parse_calls(text)
-        .map(|list| list.into_iter().map(PyToolCall::from_core).collect())
-        .map_err(|e| ToolError::new_err(e.message))
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    text,
+    allowed_tools=None,
+    tool_aliases=None,
+    param_aliases=None,
+    code_param_keys=None,
+    strip_thinking=true,
+    allow_shell_fallback=false
+))]
+fn parse_tool_call(
+    py: Python<'_>,
+    text: &str,
+    allowed_tools: Option<Bound<'_, PyAny>>,
+    tool_aliases: Option<HashMap<String, String>>,
+    param_aliases: Option<HashMap<String, String>>,
+    code_param_keys: Option<Bound<'_, PyAny>>,
+    strip_thinking: bool,
+    allow_shell_fallback: bool,
+) -> PyResult<PyToolCall> {
+    let config = build_parser_config(
+        allowed_tools,
+        tool_aliases,
+        param_aliases,
+        code_param_keys,
+        strip_thinking,
+        allow_shell_fallback,
+    )?;
+    py.allow_threads(|| {
+        CoreToolParser::with_config(config)
+            .parse(text)
+            .map(PyToolCall::from_core)
+            .map_err(|e| ToolError::new_err(e.message))
+    })
 }
 
 #[pyfunction]
-fn try_parse_tool_call(text: &str) -> Option<PyToolCall> {
-    core_parse_call(text).ok().map(PyToolCall::from_core)
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    text,
+    allowed_tools=None,
+    tool_aliases=None,
+    param_aliases=None,
+    code_param_keys=None,
+    strip_thinking=true,
+    allow_shell_fallback=false
+))]
+fn parse_tool_calls(
+    py: Python<'_>,
+    text: &str,
+    allowed_tools: Option<Bound<'_, PyAny>>,
+    tool_aliases: Option<HashMap<String, String>>,
+    param_aliases: Option<HashMap<String, String>>,
+    code_param_keys: Option<Bound<'_, PyAny>>,
+    strip_thinking: bool,
+    allow_shell_fallback: bool,
+) -> PyResult<Vec<PyToolCall>> {
+    let config = build_parser_config(
+        allowed_tools,
+        tool_aliases,
+        param_aliases,
+        code_param_keys,
+        strip_thinking,
+        allow_shell_fallback,
+    )?;
+    py.allow_threads(|| {
+        CoreToolParser::with_config(config)
+            .parse_calls(text)
+            .map(|list| list.into_iter().map(PyToolCall::from_core).collect())
+            .map_err(|e| ToolError::new_err(e.message))
+    })
 }
 
 #[pyfunction]
-fn try_parse_tool_calls(text: &str) -> Vec<PyToolCall> {
-    core_parse_calls(text)
-        .unwrap_or_default()
-        .into_iter()
-        .map(PyToolCall::from_core)
-        .collect()
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    text,
+    allowed_tools=None,
+    tool_aliases=None,
+    param_aliases=None,
+    code_param_keys=None,
+    strip_thinking=true,
+    allow_shell_fallback=false
+))]
+fn try_parse_tool_call(
+    py: Python<'_>,
+    text: &str,
+    allowed_tools: Option<Bound<'_, PyAny>>,
+    tool_aliases: Option<HashMap<String, String>>,
+    param_aliases: Option<HashMap<String, String>>,
+    code_param_keys: Option<Bound<'_, PyAny>>,
+    strip_thinking: bool,
+    allow_shell_fallback: bool,
+) -> PyResult<Option<PyToolCall>> {
+    let config = build_parser_config(
+        allowed_tools,
+        tool_aliases,
+        param_aliases,
+        code_param_keys,
+        strip_thinking,
+        allow_shell_fallback,
+    )?;
+    Ok(py.allow_threads(|| {
+        CoreToolParser::with_config(config)
+            .try_parse(text)
+            .map(PyToolCall::from_core)
+    }))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    text,
+    allowed_tools=None,
+    tool_aliases=None,
+    param_aliases=None,
+    code_param_keys=None,
+    strip_thinking=true,
+    allow_shell_fallback=false
+))]
+fn try_parse_tool_calls(
+    py: Python<'_>,
+    text: &str,
+    allowed_tools: Option<Bound<'_, PyAny>>,
+    tool_aliases: Option<HashMap<String, String>>,
+    param_aliases: Option<HashMap<String, String>>,
+    code_param_keys: Option<Bound<'_, PyAny>>,
+    strip_thinking: bool,
+    allow_shell_fallback: bool,
+) -> PyResult<Vec<PyToolCall>> {
+    let config = build_parser_config(
+        allowed_tools,
+        tool_aliases,
+        param_aliases,
+        code_param_keys,
+        strip_thinking,
+        allow_shell_fallback,
+    )?;
+    Ok(py.allow_threads(|| {
+        CoreToolParser::with_config(config)
+            .try_parse_calls(text)
+            .into_iter()
+            .map(PyToolCall::from_core)
+            .collect()
+    }))
 }
 
 #[pyfunction]
@@ -212,13 +374,13 @@ fn safe_json_loads<'py>(
 }
 
 #[pyfunction]
-fn clean_json_str(s: &str) -> String {
-    cleaners::clean_json_str(s)
+fn clean_json_str(py: Python<'_>, s: &str) -> String {
+    py.allow_threads(|| cleaners::clean_json_str(s))
 }
 
 #[pyfunction]
-fn repair_unescaped_quotes(s: &str) -> String {
-    cleaners::repair_unescaped_quotes(s)
+fn repair_unescaped_quotes(py: Python<'_>, s: &str) -> String {
+    py.allow_threads(|| cleaners::repair_unescaped_quotes(s))
 }
 
 #[pyfunction]
@@ -232,13 +394,13 @@ fn normalize_truncated_json_prefix(s: &str) -> String {
 }
 
 #[pyfunction]
-fn extract_json_objects(text: &str) -> Vec<String> {
-    cleaners::extract_json_objects(text)
+fn extract_json_objects(py: Python<'_>, text: &str) -> Vec<String> {
+    py.allow_threads(|| cleaners::extract_json_objects(text))
 }
 
 #[pyfunction]
-fn strip_thinking(text: &str) -> String {
-    cleaners::strip_thinking(text)
+fn strip_thinking(py: Python<'_>, text: &str) -> String {
+    py.allow_threads(|| cleaners::strip_thinking(text))
 }
 
 #[pyfunction]
@@ -281,80 +443,73 @@ impl PyToolParser {
         allow_shell_fallback=false
     ))]
     fn new(
-        allowed_tools: Option<HashSet<String>>,
+        allowed_tools: Option<Bound<'_, PyAny>>,
         tool_aliases: Option<HashMap<String, String>>,
         param_aliases: Option<HashMap<String, String>>,
-        code_param_keys: Option<HashSet<String>>,
+        code_param_keys: Option<Bound<'_, PyAny>>,
         strip_thinking: bool,
         allow_shell_fallback: bool,
-    ) -> Self {
-        let mut config = ToolParserConfig::default();
-        if let Some(at) = allowed_tools {
-            config.allowed_tools = Some(at);
-        }
-        if let Some(ta) = tool_aliases {
-            for (k, v) in ta {
-                config
-                    .tool_aliases
-                    .insert(k.to_lowercase(), v.to_lowercase());
-            }
-        }
-        if let Some(pa) = param_aliases {
-            for (k, v) in pa {
-                config.param_aliases.insert(k.to_lowercase(), v);
-            }
-        }
-        if let Some(cp) = code_param_keys {
-            config.code_param_keys = cp;
-        }
-        config.strip_thinking = strip_thinking;
-        config.allow_shell_fallback = allow_shell_fallback;
+    ) -> PyResult<Self> {
+        let config = build_parser_config(
+            allowed_tools,
+            tool_aliases,
+            param_aliases,
+            code_param_keys,
+            strip_thinking,
+            allow_shell_fallback,
+        )?;
 
-        Self {
+        Ok(Self {
             inner: CoreToolParser::with_config(config),
-        }
+        })
     }
 
-    fn parse(&self, text: &str) -> PyResult<PyToolCall> {
-        self.inner
-            .parse(text)
-            .map(PyToolCall::from_core)
-            .map_err(|e| ToolError::new_err(e.message))
+    fn parse(&self, py: Python<'_>, text: &str) -> PyResult<PyToolCall> {
+        py.allow_threads(|| {
+            self.inner
+                .parse(text)
+                .map(PyToolCall::from_core)
+                .map_err(|e| ToolError::new_err(e.message))
+        })
     }
 
-    fn parse_calls(&self, text: &str) -> PyResult<Vec<PyToolCall>> {
-        self.inner
-            .parse_calls(text)
-            .map(|list| list.into_iter().map(PyToolCall::from_core).collect())
-            .map_err(|e| ToolError::new_err(e.message))
+    fn parse_calls(&self, py: Python<'_>, text: &str) -> PyResult<Vec<PyToolCall>> {
+        py.allow_threads(|| {
+            self.inner
+                .parse_calls(text)
+                .map(|list| list.into_iter().map(PyToolCall::from_core).collect())
+                .map_err(|e| ToolError::new_err(e.message))
+        })
     }
 
-    fn parse_all(&self, text: &str) -> PyResult<Vec<PyToolCall>> {
-        self.parse_calls(text)
+    fn parse_all(&self, py: Python<'_>, text: &str) -> PyResult<Vec<PyToolCall>> {
+        self.parse_calls(py, text)
     }
 
-    fn parse_many(&self, text: &str) -> PyResult<Vec<PyToolCall>> {
-        self.parse_calls(text)
+    fn parse_many(&self, py: Python<'_>, text: &str) -> PyResult<Vec<PyToolCall>> {
+        self.parse_calls(py, text)
     }
 
-    fn try_parse(&self, text: &str) -> Option<PyToolCall> {
-        self.inner.try_parse(text).map(PyToolCall::from_core)
+    fn try_parse(&self, py: Python<'_>, text: &str) -> Option<PyToolCall> {
+        py.allow_threads(|| self.inner.try_parse(text).map(PyToolCall::from_core))
     }
 
-    fn try_parse_calls(&self, text: &str) -> Vec<PyToolCall> {
-        self.inner
-            .try_parse_calls(text)
-            .into_iter()
-            .map(PyToolCall::from_core)
-            .collect()
+    fn try_parse_calls(&self, py: Python<'_>, text: &str) -> Vec<PyToolCall> {
+        py.allow_threads(|| {
+            self.inner
+                .try_parse_calls(text)
+                .into_iter()
+                .map(PyToolCall::from_core)
+                .collect()
+        })
     }
 
-    fn try_parse_all(&self, text: &str) -> Vec<PyToolCall> {
-        self.try_parse_calls(text)
+    fn try_parse_all(&self, py: Python<'_>, text: &str) -> Vec<PyToolCall> {
+        self.try_parse_calls(py, text)
     }
 
-    fn try_parse_many(&self, text: &str) -> Vec<PyToolCall> {
-        self.try_parse_calls(text)
+    fn try_parse_many(&self, py: Python<'_>, text: &str) -> Vec<PyToolCall> {
+        self.try_parse_calls(py, text)
     }
 }
 
@@ -411,21 +566,23 @@ impl PyRawToolCall {
 }
 
 #[pyfunction]
-fn extract_raw_tool_calls(text: &str) -> Vec<PyRawToolCall> {
-    agent_tool_parser_core::extract_raw_tool_calls(text)
-        .into_iter()
-        .map(|r| PyRawToolCall {
-            name: r.name,
-            raw_args: r.raw_args,
-            raw_source: r.raw_source,
-            call_id: r.call_id,
-        })
-        .collect()
+fn extract_raw_tool_calls(py: Python<'_>, text: &str) -> Vec<PyRawToolCall> {
+    py.allow_threads(|| {
+        agent_tool_parser_core::extract_raw_tool_calls(text)
+            .into_iter()
+            .map(|r| PyRawToolCall {
+                name: r.name,
+                raw_args: r.raw_args,
+                raw_source: r.raw_source,
+                call_id: r.call_id,
+            })
+            .collect()
+    })
 }
 
 #[pyfunction]
-fn try_extract_raw_tool_call(text: &str) -> Option<PyRawToolCall> {
-    extract_raw_tool_calls(text).into_iter().next()
+fn try_extract_raw_tool_call(py: Python<'_>, text: &str) -> Option<PyRawToolCall> {
+    extract_raw_tool_calls(py, text).into_iter().next()
 }
 
 #[pyclass(name = "StreamEvent", module = "_accelerated")]
@@ -622,42 +779,43 @@ impl PyStreamingToolParser {
         allow_shell_fallback=false,
     ))]
     fn new(
-        allowed_tools: Option<HashSet<String>>,
+        allowed_tools: Option<Bound<'_, PyAny>>,
         tool_aliases: Option<HashMap<String, String>>,
         param_aliases: Option<HashMap<String, String>>,
         allow_shell_fallback: bool,
-    ) -> Self {
-        let mut config = ToolParserConfig::default();
-        if let Some(at) = allowed_tools {
-            config.allowed_tools = Some(at);
-        }
-        if let Some(ta) = tool_aliases {
-            config.tool_aliases = ta;
-        }
-        if let Some(pa) = param_aliases {
-            config.param_aliases = pa;
-        }
-        config.allow_shell_fallback = allow_shell_fallback;
+    ) -> PyResult<Self> {
+        let config = build_parser_config(
+            allowed_tools,
+            tool_aliases,
+            param_aliases,
+            None,
+            true,
+            allow_shell_fallback,
+        )?;
 
-        Self {
+        Ok(Self {
             inner: agent_tool_parser_core::StreamingToolParser::with_config(config),
-        }
+        })
     }
 
-    fn feed(&mut self, chunk: &str) -> Vec<PyStreamEvent> {
-        self.inner
-            .feed(chunk)
-            .into_iter()
-            .map(PyStreamEvent::from_core)
-            .collect()
+    fn feed(&mut self, py: Python<'_>, chunk: &str) -> Vec<PyStreamEvent> {
+        py.allow_threads(|| {
+            self.inner
+                .feed(chunk)
+                .into_iter()
+                .map(PyStreamEvent::from_core)
+                .collect()
+        })
     }
 
-    fn finish(&mut self) -> Vec<PyStreamEvent> {
-        self.inner
-            .finish()
-            .into_iter()
-            .map(PyStreamEvent::from_core)
-            .collect()
+    fn finish(&mut self, py: Python<'_>) -> Vec<PyStreamEvent> {
+        py.allow_threads(|| {
+            self.inner
+                .finish()
+                .into_iter()
+                .map(PyStreamEvent::from_core)
+                .collect()
+        })
     }
 
     fn reset(&mut self) {

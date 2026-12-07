@@ -123,7 +123,25 @@ BASH_MUTATION_OPS = (
     "sed -i",
     "git apply",
     "git checkout",
+    "git reset",
+    "rm ",
+    "mv ",
+    "cp ",
+    "chmod ",
+    "chown ",
+    "dd ",
+    "truncate ",
+    "curl -o",
+    "wget -o",
+    "python -c",
+    "python3 -c",
+    "sh -c",
+    "bash -c",
+    "eval ",
+    "ln ",
 )
+
+_SHELL_CHAIN_OPS = (";", "&&", "||", "|", "`", "$(")
 
 
 def normalize_tool_name(raw_name: str) -> str:
@@ -163,11 +181,17 @@ def categorize_tool(name: str, args: dict[str, Any] | None = None) -> ToolCatego
 
     # For execution commands, inspect the command string if available
     if category == ToolCategory.EXEC and args:
-        cmd = str(args.get("command") or args.get("cmd") or "").strip().lower()
-        if any(pat in cmd for pat in TEST_CMD_PATTERNS):
-            return ToolCategory.TEST
+        cmd = (
+            str(args.get("command") or args.get("cmd") or args.get("shell_command") or "")
+            .strip()
+            .lower()
+        )
         if any(op in cmd for op in BASH_MUTATION_OPS):
             return ToolCategory.EDIT
+        if not any(op in cmd for op in _SHELL_CHAIN_OPS) and any(
+            pat in cmd for pat in TEST_CMD_PATTERNS
+        ):
+            return ToolCategory.TEST
 
     if category == ToolCategory.UNKNOWN:
         # Fallback heuristic

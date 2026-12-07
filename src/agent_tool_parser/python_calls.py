@@ -260,6 +260,30 @@ def _split_python_args(raw_args: str) -> list[str]:
     return tokens
 
 
+def _unescape_string(s: str) -> str:
+    """Unescapes common string escape sequences while preserving UTF-8 characters."""
+    if "\\" not in s:
+        return s
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    escape_map = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'"}
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt in escape_map:
+                out.append(escape_map[nxt])
+            else:
+                out.append("\\")
+                out.append(nxt)
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def _parse_python_arg_value(val_str: str) -> Any:
     trimmed = val_str.strip()
     if not trimmed:
@@ -278,17 +302,14 @@ def _parse_python_arg_value(val_str: str) -> Any:
         trimmed.startswith("'''") and trimmed.endswith("'''") and len(trimmed) >= 6
     ):
         inner = trimmed[3:-3]
-        return bytes(inner, "utf-8").decode("unicode_escape", errors="replace")
+        return _unescape_string(inner)
 
     # Double/single quoted strings
     if (trimmed.startswith('"') and trimmed.endswith('"') and len(trimmed) >= 2) or (
         trimmed.startswith("'") and trimmed.endswith("'") and len(trimmed) >= 2
     ):
         inner = trimmed[1:-1]
-        try:
-            return bytes(inner, "utf-8").decode("unicode_escape", errors="replace")
-        except Exception:
-            return inner
+        return _unescape_string(inner)
 
     if (trimmed.startswith("{") and trimmed.endswith("}")) or (
         trimmed.startswith("[") and trimmed.endswith("]")

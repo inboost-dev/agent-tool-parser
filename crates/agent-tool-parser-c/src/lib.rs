@@ -34,292 +34,340 @@ pub struct ATPRawToolCallList {
     pub count: usize,
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn atp_parse_tool_call(text: *const c_char) -> *mut ATPToolCall {
-    if text.is_null() {
-        return std::ptr::null_mut();
-    }
-
-    let c_str = match CStr::from_ptr(text).to_str() {
-        Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
-    };
-
-    match parse_tool_call(c_str) {
-        Ok(tc) => {
-            let args_json = tc.to_canonical_json();
-            let name_c = CString::new(tc.name).unwrap_or_default().into_raw();
-            let args_c = CString::new(args_json).unwrap_or_default().into_raw();
-            let raw_c = CString::new(tc.raw_source).unwrap_or_default().into_raw();
-
-            let boxed = Box::new(ATPToolCall {
-                name: name_c,
-                args_json: args_c,
-                raw_source: raw_c,
-            });
-            Box::into_raw(boxed)
-        }
-        Err(_) => std::ptr::null_mut(),
+fn to_c_string_ptr(s: &str) -> *mut c_char {
+    if s.as_bytes().contains(&0) {
+        let sanitized: String = s.chars().filter(|&c| c != '\0').collect();
+        CString::new(sanitized).unwrap_or_default().into_raw()
+    } else {
+        CString::new(s).unwrap_or_default().into_raw()
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn atp_parse_tool_calls(text: *const c_char) -> ATPToolCallList {
-    if text.is_null() {
-        return ATPToolCallList {
-            calls: std::ptr::null_mut(),
-            count: 0,
-        };
-    }
-
-    let c_str = match CStr::from_ptr(text).to_str() {
-        Ok(s) => s,
-        Err(_) => {
-            return ATPToolCallList {
-                calls: std::ptr::null_mut(),
-                count: 0,
-            }
+pub unsafe extern "C" fn atp_parse_tool_call(text: *const c_char) -> *mut ATPToolCall {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if text.is_null() {
+            return std::ptr::null_mut();
         }
-    };
 
-    match parse_tool_calls(c_str) {
-        Ok(tcs) => {
-            let mut raw_calls: Vec<ATPToolCall> = Vec::with_capacity(tcs.len());
-            for tc in tcs {
+        let c_str = match CStr::from_ptr(text).to_str() {
+            Ok(s) => s,
+            Err(_) => return std::ptr::null_mut(),
+        };
+
+        match parse_tool_call(c_str) {
+            Ok(tc) => {
                 let args_json = tc.to_canonical_json();
-                let name_c = CString::new(tc.name).unwrap_or_default().into_raw();
-                let args_c = CString::new(args_json).unwrap_or_default().into_raw();
-                let raw_c = CString::new(tc.raw_source).unwrap_or_default().into_raw();
+                let name_c = to_c_string_ptr(&tc.name);
+                let args_c = to_c_string_ptr(&args_json);
+                let raw_c = to_c_string_ptr(&tc.raw_source);
 
-                raw_calls.push(ATPToolCall {
+                let boxed = Box::new(ATPToolCall {
                     name: name_c,
                     args_json: args_c,
                     raw_source: raw_c,
                 });
+                Box::into_raw(boxed)
             }
-            let count = raw_calls.len();
-            let mut boxed_slice = raw_calls.into_boxed_slice();
-            let ptr = boxed_slice.as_mut_ptr();
-            std::mem::forget(boxed_slice);
-
-            ATPToolCallList { calls: ptr, count }
+            Err(_) => std::ptr::null_mut(),
         }
-        Err(_) => ATPToolCallList {
-            calls: std::ptr::null_mut(),
-            count: 0,
-        },
-    }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn atp_parse_tool_calls(text: *const c_char) -> ATPToolCallList {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if text.is_null() {
+            return ATPToolCallList {
+                calls: std::ptr::null_mut(),
+                count: 0,
+            };
+        }
+
+        let c_str = match CStr::from_ptr(text).to_str() {
+            Ok(s) => s,
+            Err(_) => {
+                return ATPToolCallList {
+                    calls: std::ptr::null_mut(),
+                    count: 0,
+                }
+            }
+        };
+
+        match parse_tool_calls(c_str) {
+            Ok(tcs) => {
+                let mut raw_calls: Vec<ATPToolCall> = Vec::with_capacity(tcs.len());
+                for tc in tcs {
+                    let args_json = tc.to_canonical_json();
+                    let name_c = to_c_string_ptr(&tc.name);
+                    let args_c = to_c_string_ptr(&args_json);
+                    let raw_c = to_c_string_ptr(&tc.raw_source);
+
+                    raw_calls.push(ATPToolCall {
+                        name: name_c,
+                        args_json: args_c,
+                        raw_source: raw_c,
+                    });
+                }
+                let count = raw_calls.len();
+                let mut boxed_slice = raw_calls.into_boxed_slice();
+                let ptr = boxed_slice.as_mut_ptr();
+                std::mem::forget(boxed_slice);
+
+                ATPToolCallList { calls: ptr, count }
+            }
+            Err(_) => ATPToolCallList {
+                calls: std::ptr::null_mut(),
+                count: 0,
+            },
+        }
+    }))
+    .unwrap_or(ATPToolCallList {
+        calls: std::ptr::null_mut(),
+        count: 0,
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_free_tool_call(call: *mut ATPToolCall) {
-    if call.is_null() {
-        return;
-    }
-    let call = Box::from_raw(call);
-    if !call.name.is_null() {
-        let _ = CString::from_raw(call.name);
-    }
-    if !call.args_json.is_null() {
-        let _ = CString::from_raw(call.args_json);
-    }
-    if !call.raw_source.is_null() {
-        let _ = CString::from_raw(call.raw_source);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if call.is_null() {
+            return;
+        }
+        let call = Box::from_raw(call);
+        if !call.name.is_null() {
+            let _ = CString::from_raw(call.name);
+        }
+        if !call.args_json.is_null() {
+            let _ = CString::from_raw(call.args_json);
+        }
+        if !call.raw_source.is_null() {
+            let _ = CString::from_raw(call.raw_source);
+        }
+    }));
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_free_tool_call_list(list: ATPToolCallList) {
-    if list.calls.is_null() || list.count == 0 {
-        return;
-    }
-    let slice = std::slice::from_raw_parts_mut(list.calls, list.count);
-    for item in slice.iter_mut() {
-        if !item.name.is_null() {
-            let _ = CString::from_raw(item.name);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if list.calls.is_null() || list.count == 0 {
+            return;
         }
-        if !item.args_json.is_null() {
-            let _ = CString::from_raw(item.args_json);
+        let slice_ptr = std::ptr::slice_from_raw_parts_mut(list.calls, list.count);
+        for item in (&mut *slice_ptr).iter_mut() {
+            if !item.name.is_null() {
+                let _ = CString::from_raw(item.name);
+            }
+            if !item.args_json.is_null() {
+                let _ = CString::from_raw(item.args_json);
+            }
+            if !item.raw_source.is_null() {
+                let _ = CString::from_raw(item.raw_source);
+            }
         }
-        if !item.raw_source.is_null() {
-            let _ = CString::from_raw(item.raw_source);
-        }
-    }
-    let _ = Box::from_raw(list.calls);
+        let _ = Box::from_raw(slice_ptr);
+    }));
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_extract_raw_tool_calls(text: *const c_char) -> ATPRawToolCallList {
-    if text.is_null() {
-        return ATPRawToolCallList {
-            calls: std::ptr::null_mut(),
-            count: 0,
-        };
-    }
-
-    let c_str = match CStr::from_ptr(text).to_str() {
-        Ok(s) => s,
-        Err(_) => {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if text.is_null() {
             return ATPRawToolCallList {
                 calls: std::ptr::null_mut(),
                 count: 0,
-            }
+            };
         }
-    };
 
-    let raws = agent_tool_parser_core::extract_raw_tool_calls(c_str);
-    let mut raw_calls: Vec<ATPRawToolCall> = Vec::with_capacity(raws.len());
-    for r in raws {
-        let name_c = CString::new(r.name).unwrap_or_default().into_raw();
-        let args_c = CString::new(r.raw_args).unwrap_or_default().into_raw();
-        let raw_c = CString::new(r.raw_source).unwrap_or_default().into_raw();
-        let id_c = r
-            .call_id
-            .map(|id| CString::new(id).unwrap_or_default().into_raw())
-            .unwrap_or(std::ptr::null_mut());
+        let c_str = match CStr::from_ptr(text).to_str() {
+            Ok(s) => s,
+            Err(_) => {
+                return ATPRawToolCallList {
+                    calls: std::ptr::null_mut(),
+                    count: 0,
+                }
+            }
+        };
 
-        raw_calls.push(ATPRawToolCall {
-            name: name_c,
-            raw_args: args_c,
-            raw_source: raw_c,
-            call_id: id_c,
-        });
-    }
-    let count = raw_calls.len();
-    let mut boxed_slice = raw_calls.into_boxed_slice();
-    let ptr = boxed_slice.as_mut_ptr();
-    std::mem::forget(boxed_slice);
+        let raws = agent_tool_parser_core::extract_raw_tool_calls(c_str);
+        let mut raw_calls: Vec<ATPRawToolCall> = Vec::with_capacity(raws.len());
+        for r in raws {
+            let name_c = to_c_string_ptr(&r.name);
+            let args_c = to_c_string_ptr(&r.raw_args);
+            let raw_c = to_c_string_ptr(&r.raw_source);
+            let id_c = r
+                .call_id
+                .as_deref()
+                .map(to_c_string_ptr)
+                .unwrap_or(std::ptr::null_mut());
 
-    ATPRawToolCallList { calls: ptr, count }
+            raw_calls.push(ATPRawToolCall {
+                name: name_c,
+                raw_args: args_c,
+                raw_source: raw_c,
+                call_id: id_c,
+            });
+        }
+        let count = raw_calls.len();
+        let mut boxed_slice = raw_calls.into_boxed_slice();
+        let ptr = boxed_slice.as_mut_ptr();
+        std::mem::forget(boxed_slice);
+
+        ATPRawToolCallList { calls: ptr, count }
+    }))
+    .unwrap_or(ATPRawToolCallList {
+        calls: std::ptr::null_mut(),
+        count: 0,
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_raw_parse_args(call: *const ATPRawToolCall) -> *mut c_char {
-    if call.is_null() || (*call).name.is_null() || (*call).raw_args.is_null() {
-        return std::ptr::null_mut();
-    }
-
-    let name = match CStr::from_ptr((*call).name).to_str() {
-        Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    let raw_args = match CStr::from_ptr((*call).raw_args).to_str() {
-        Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    let raw_source = if (*call).raw_source.is_null() {
-        ""
-    } else {
-        CStr::from_ptr((*call).raw_source).to_str().unwrap_or("")
-    };
-
-    let raw = agent_tool_parser_core::RawToolCall::new(name, raw_args, raw_source);
-    match raw.parse_args() {
-        Ok(val) => {
-            let json_str = serde_json::to_string(&val).unwrap_or_default();
-            CString::new(json_str).unwrap_or_default().into_raw()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if call.is_null() || (*call).name.is_null() || (*call).raw_args.is_null() {
+            return std::ptr::null_mut();
         }
-        Err(_) => std::ptr::null_mut(),
-    }
+
+        let name = match CStr::from_ptr((*call).name).to_str() {
+            Ok(s) => s,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let raw_args = match CStr::from_ptr((*call).raw_args).to_str() {
+            Ok(s) => s,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let raw_source = if (*call).raw_source.is_null() {
+            ""
+        } else {
+            CStr::from_ptr((*call).raw_source).to_str().unwrap_or("")
+        };
+
+        let raw = agent_tool_parser_core::RawToolCall::new(name, raw_args, raw_source);
+        match raw.parse_args() {
+            Ok(val) => {
+                let json_str = serde_json::to_string(&val).unwrap_or_default();
+                to_c_string_ptr(&json_str)
+            }
+            Err(_) => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_free_raw_tool_call(call: *mut ATPRawToolCall) {
-    if call.is_null() {
-        return;
-    }
-    let call = Box::from_raw(call);
-    if !call.name.is_null() {
-        let _ = CString::from_raw(call.name);
-    }
-    if !call.raw_args.is_null() {
-        let _ = CString::from_raw(call.raw_args);
-    }
-    if !call.raw_source.is_null() {
-        let _ = CString::from_raw(call.raw_source);
-    }
-    if !call.call_id.is_null() {
-        let _ = CString::from_raw(call.call_id);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if call.is_null() {
+            return;
+        }
+        let call = Box::from_raw(call);
+        if !call.name.is_null() {
+            let _ = CString::from_raw(call.name);
+        }
+        if !call.raw_args.is_null() {
+            let _ = CString::from_raw(call.raw_args);
+        }
+        if !call.raw_source.is_null() {
+            let _ = CString::from_raw(call.raw_source);
+        }
+        if !call.call_id.is_null() {
+            let _ = CString::from_raw(call.call_id);
+        }
+    }));
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_free_raw_tool_call_list(list: ATPRawToolCallList) {
-    if list.calls.is_null() || list.count == 0 {
-        return;
-    }
-    let slice = std::slice::from_raw_parts_mut(list.calls, list.count);
-    for item in slice.iter_mut() {
-        if !item.name.is_null() {
-            let _ = CString::from_raw(item.name);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if list.calls.is_null() || list.count == 0 {
+            return;
         }
-        if !item.raw_args.is_null() {
-            let _ = CString::from_raw(item.raw_args);
+        let slice_ptr = std::ptr::slice_from_raw_parts_mut(list.calls, list.count);
+        for item in (&mut *slice_ptr).iter_mut() {
+            if !item.name.is_null() {
+                let _ = CString::from_raw(item.name);
+            }
+            if !item.raw_args.is_null() {
+                let _ = CString::from_raw(item.raw_args);
+            }
+            if !item.raw_source.is_null() {
+                let _ = CString::from_raw(item.raw_source);
+            }
+            if !item.call_id.is_null() {
+                let _ = CString::from_raw(item.call_id);
+            }
         }
-        if !item.raw_source.is_null() {
-            let _ = CString::from_raw(item.raw_source);
-        }
-        if !item.call_id.is_null() {
-            let _ = CString::from_raw(item.call_id);
-        }
-    }
-    let _ = Box::from_raw(list.calls);
+        let _ = Box::from_raw(slice_ptr);
+    }));
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_clean_json_str(json_str: *const c_char) -> *mut c_char {
-    if json_str.is_null() {
-        return std::ptr::null_mut();
-    }
-    let c_str = match CStr::from_ptr(json_str).to_str() {
-        Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    let cleaned = clean_json_str(c_str);
-    CString::new(cleaned).unwrap_or_default().into_raw()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if json_str.is_null() {
+            return std::ptr::null_mut();
+        }
+        let c_str = match CStr::from_ptr(json_str).to_str() {
+            Ok(s) => s,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let cleaned = clean_json_str(c_str);
+        to_c_string_ptr(&cleaned)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_canonicalize_json(json_str: *const c_char) -> *mut c_char {
-    if json_str.is_null() {
-        return std::ptr::null_mut();
-    }
-    let c_str = match CStr::from_ptr(json_str).to_str() {
-        Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    let canon = agent_tool_parser_core::canonicalize_arguments_string(c_str);
-    CString::new(canon).unwrap_or_default().into_raw()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if json_str.is_null() {
+            return std::ptr::null_mut();
+        }
+        let c_str = match CStr::from_ptr(json_str).to_str() {
+            Ok(s) => s,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let canon = agent_tool_parser_core::canonicalize_arguments_string(c_str);
+        to_c_string_ptr(&canon)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_repair_unescaped_quotes(json_str: *const c_char) -> *mut c_char {
-    if json_str.is_null() {
-        return std::ptr::null_mut();
-    }
-    let c_str = match CStr::from_ptr(json_str).to_str() {
-        Ok(s) => s,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    let repaired = agent_tool_parser_core::repair_unescaped_quotes(c_str);
-    CString::new(repaired).unwrap_or_default().into_raw()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if json_str.is_null() {
+            return std::ptr::null_mut();
+        }
+        let c_str = match CStr::from_ptr(json_str).to_str() {
+            Ok(s) => s,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let repaired = agent_tool_parser_core::repair_unescaped_quotes(c_str);
+        to_c_string_ptr(&repaired)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub extern "C" fn atp_detect_vector_engine() -> *const c_char {
-    match agent_tool_parser_core::detect_vector_engine() {
+    std::panic::catch_unwind(|| match agent_tool_parser_core::detect_vector_engine() {
         agent_tool_parser_core::CpuVectorEngine::Avx2_256 => c"avx2_256".as_ptr(),
         agent_tool_parser_core::CpuVectorEngine::Sse42_128 => c"sse42_128".as_ptr(),
         agent_tool_parser_core::CpuVectorEngine::Neon_128 => c"neon_128".as_ptr(),
         agent_tool_parser_core::CpuVectorEngine::Scalar_Fallback => c"scalar_fallback".as_ptr(),
-    }
+    })
+    .unwrap_or(c"scalar_fallback".as_ptr())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn atp_free_string(s: *mut c_char) {
-    if !s.is_null() {
-        let _ = CString::from_raw(s);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !s.is_null() {
+            let _ = CString::from_raw(s);
+        }
+    }));
 }
 
 #[no_mangle]
@@ -327,32 +375,35 @@ pub unsafe extern "C" fn atp_categorize_tool(
     name: *const c_char,
     args_json: *const c_char,
 ) -> *const c_char {
-    if name.is_null() {
-        return c"unknown".as_ptr();
-    }
-    let name_str = match CStr::from_ptr(name).to_str() {
-        Ok(s) => s,
-        Err(_) => return c"unknown".as_ptr(),
-    };
-    let args_val = if !args_json.is_null() {
-        if let Ok(s) = CStr::from_ptr(args_json).to_str() {
-            serde_json::from_str::<serde_json::Value>(s).ok()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if name.is_null() {
+            return c"unknown".as_ptr();
+        }
+        let name_str = match CStr::from_ptr(name).to_str() {
+            Ok(s) => s,
+            Err(_) => return c"unknown".as_ptr(),
+        };
+        let args_val = if !args_json.is_null() {
+            if let Ok(s) = CStr::from_ptr(args_json).to_str() {
+                serde_json::from_str::<serde_json::Value>(s).ok()
+            } else {
+                None
+            }
         } else {
             None
+        };
+        match agent_tool_parser_core::semantics::categorize_tool(name_str, args_val.as_ref()) {
+            agent_tool_parser_core::semantics::ToolCategory::Edit => c"edit".as_ptr(),
+            agent_tool_parser_core::semantics::ToolCategory::Exec => c"exec".as_ptr(),
+            agent_tool_parser_core::semantics::ToolCategory::Read => c"read".as_ptr(),
+            agent_tool_parser_core::semantics::ToolCategory::Search => c"search".as_ptr(),
+            agent_tool_parser_core::semantics::ToolCategory::Test => c"test".as_ptr(),
+            agent_tool_parser_core::semantics::ToolCategory::Submit => c"submit".as_ptr(),
+            agent_tool_parser_core::semantics::ToolCategory::L0Accel => c"l0_accel".as_ptr(),
+            agent_tool_parser_core::semantics::ToolCategory::Unknown => c"unknown".as_ptr(),
         }
-    } else {
-        None
-    };
-    match agent_tool_parser_core::semantics::categorize_tool(name_str, args_val.as_ref()) {
-        agent_tool_parser_core::semantics::ToolCategory::Edit => c"edit".as_ptr(),
-        agent_tool_parser_core::semantics::ToolCategory::Exec => c"exec".as_ptr(),
-        agent_tool_parser_core::semantics::ToolCategory::Read => c"read".as_ptr(),
-        agent_tool_parser_core::semantics::ToolCategory::Search => c"search".as_ptr(),
-        agent_tool_parser_core::semantics::ToolCategory::Test => c"test".as_ptr(),
-        agent_tool_parser_core::semantics::ToolCategory::Submit => c"submit".as_ptr(),
-        agent_tool_parser_core::semantics::ToolCategory::L0Accel => c"l0_accel".as_ptr(),
-        agent_tool_parser_core::semantics::ToolCategory::Unknown => c"unknown".as_ptr(),
-    }
+    }))
+    .unwrap_or(c"unknown".as_ptr())
 }
 
 #[cfg(test)]

@@ -120,9 +120,7 @@ class RawToolCall:
                 cdata_start = slice_str.find("<![CDATA[")
                 if cdata_start != -1:
                     cdata_end = slice_str.find("]]>", cdata_start)
-                    search_from = (
-                        (cdata_start + cdata_end + 3) if cdata_end != -1 else len(slice_str)
-                    )
+                    search_from = (cdata_end + 3) if cdata_end != -1 else len(slice_str)
                 else:
                     search_from = 0
 
@@ -149,7 +147,8 @@ class RawToolCall:
                 return loaded
             from agent_tool_parser.models import ToolError
 
-            raise ToolError(f"Failed to parse JSON arguments for tool '{self.name}': {trimmed}")
+            preview = trimmed[:100] + ("..." if len(trimmed) > 100 else "")
+            raise ToolError(f"Failed to parse JSON arguments for tool '{self.name}': {preview}")
 
         # 3. Try Python kwargs
         if "=" in trimmed or '"' in trimmed or "'" in trimmed:

@@ -624,12 +624,17 @@ impl ToolParser {
             let mut tool_name = None;
             let mut json_str = body.clone();
 
-            if let Some(pos) = body
+            let sep_match = body
                 .find("<｜tool sep｜>")
-                .or_else(|| body.find("<|tool sep|>"))
-            {
+                .map(|pos| (pos, "<｜tool sep｜>".len()))
+                .or_else(|| {
+                    body.find("<|tool sep|>")
+                        .map(|pos| (pos, "<|tool sep|>".len()))
+                });
+
+            if let Some((pos, sep_len)) = sep_match {
                 let header = body[..pos].trim();
-                json_str = body[pos + "<｜tool sep｜>".len()..].trim().to_string();
+                json_str = body[pos + sep_len..].trim().to_string();
 
                 if let Some(caps) = DEEPSEEK_FN_RE.captures(header) {
                     tool_name = caps.get(1).map(|m| m.as_str().to_string());
@@ -1203,7 +1208,7 @@ impl ToolParser {
     }
 
     fn try_parse_shell(&self, raw: &str) -> Vec<ToolCall> {
-        if !self.config.allow_shell_fallback {
+        if !self.config.allow_shell_fallback || !self.is_tool_allowed("bash") {
             return Vec::new();
         }
 

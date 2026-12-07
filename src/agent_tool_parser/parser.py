@@ -360,28 +360,32 @@ class ToolParser:
             return True
         return name in self.allowed_tools
 
-    def _extract_name_and_args_from_dict(self, data: Any) -> tuple[str | None, dict[str, Any]]:
+    def _extract_name_and_args_from_dict(
+        self, data: Any, _depth: int = 0
+    ) -> tuple[str | None, dict[str, Any]]:
         """Extracts tool name and arguments dictionary from diverse JSON structures
         (OpenAI, Anthropic, Command-R, standard tool dicts)."""
+        if _depth > 32:
+            return None, {}
         if isinstance(data, list):
             if not data:
                 return None, {}
-            return self._extract_name_and_args_from_dict(data[0])
+            return self._extract_name_and_args_from_dict(data[0], _depth=_depth + 1)
 
         if not isinstance(data, dict):
             return None, {}
 
         # 1. OpenAI tool_calls wrapper: {"tool_calls": [{"type": "function", "function": ...}]}
         if "tool_calls" in data and isinstance(data["tool_calls"], list) and data["tool_calls"]:
-            return self._extract_name_and_args_from_dict(data["tool_calls"][0])
+            return self._extract_name_and_args_from_dict(data["tool_calls"][0], _depth=_depth + 1)
 
         # 2. OpenAI function_call wrapper: {"function_call": {"name": ..., "arguments": ...}}
         if "function_call" in data and isinstance(data["function_call"], dict):
-            return self._extract_name_and_args_from_dict(data["function_call"])
+            return self._extract_name_and_args_from_dict(data["function_call"], _depth=_depth + 1)
 
         # 3. OpenAI function object: {"type": "function", "function": {"name": ..., "arguments": ...}}
         if "function" in data and isinstance(data["function"], dict):
-            return self._extract_name_and_args_from_dict(data["function"])
+            return self._extract_name_and_args_from_dict(data["function"], _depth=_depth + 1)
 
         raw_name = None
         for k in ("name", "tool", "tool_name", "action", "function"):
@@ -444,13 +448,17 @@ class ToolParser:
 
         return (str(raw_name).strip() if raw_name else None), args
 
-    def _extract_calls_from_dict(self, data: Any, source: str = "") -> list[ToolCall]:
+    def _extract_calls_from_dict(
+        self, data: Any, source: str = "", _depth: int = 0
+    ) -> list[ToolCall]:
         """Extracts one or more tool calls from arbitrary JSON structures."""
         calls: list[ToolCall] = []
+        if _depth > 32:
+            return calls
 
         if isinstance(data, list):
             for item in data:
-                calls.extend(self._extract_calls_from_dict(item, source=source))
+                calls.extend(self._extract_calls_from_dict(item, source=source, _depth=_depth + 1))
             return calls
 
         if not isinstance(data, dict):
@@ -459,12 +467,14 @@ class ToolParser:
         # 1. OpenAI tool_calls wrapper: {"tool_calls": [...]}
         if "tool_calls" in data and isinstance(data["tool_calls"], list) and data["tool_calls"]:
             for item in data["tool_calls"]:
-                calls.extend(self._extract_calls_from_dict(item, source=source))
+                calls.extend(self._extract_calls_from_dict(item, source=source, _depth=_depth + 1))
             return calls
 
         # 2. OpenAI function_call wrapper: {"function_call": {...}}
         if "function_call" in data and isinstance(data["function_call"], dict):
-            return self._extract_calls_from_dict(data["function_call"], source=source)
+            return self._extract_calls_from_dict(
+                data["function_call"], source=source, _depth=_depth + 1
+            )
 
         # 3. Single tool call
         raw_name, args = self._extract_name_and_args_from_dict(data)
@@ -712,7 +722,11 @@ class ToolParser:
                 for t_tag in self.allowed_tools:
                     if t_tag.lower() not in lower_text:
                         continue
-                    if re.search(rf"<[｜|]*(?:dsml[｜|]*)?{t_tag} [^>]*>", text, re.IGNORECASE):
+                    if re.search(
+                        rf"<[｜|]*(?:dsml[｜|]*)?{re.escape(t_tag)}\b[^>]*>",
+                        text,
+                        re.IGNORECASE,
+                    ):
                         tool_name = t_tag
                         break
 
@@ -897,7 +911,7 @@ class ToolParser:
                         calls.append(call)
             if calls:
                 return calls
-        except (SyntaxError, ValueError, TypeError):
+        except (SyntaxError, ValueError, TypeError, RecursionError):
             pass
 
         # If full parse failed (e.g. conversational text with python calls), parse line by line
@@ -923,7 +937,7 @@ class ToolParser:
                     ):
                         call_node = tree.body[0].value
                         break
-                except (SyntaxError, ValueError, TypeError):
+                except (SyntaxError, ValueError, TypeError, RecursionError):
                     continue
 
             if call_node is None:
@@ -1146,12 +1160,15 @@ class ToolParser:
         lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
         for line in lines:
             if line.startswith(("$ ", "# ")):
-                cmd = line[2:].strip()
-                calls.append(ToolCall(name="bash", args={"command": cmd}, raw_source=line))
+                if self._is_tool_allowed("bash"):
+                    cmd = line[2:].strip()
+                    calls.append(ToolCall(name="bash", args={"command": cmd}, raw_source=line))
             elif line.startswith(("python ", "git ", "pytest ")):
-                calls.append(ToolCall(name="bash", args={"command": line}, raw_source=line))
+                if self._is_tool_allowed("bash"):
+                    calls.append(ToolCall(name="bash", args={"command": line}, raw_source=line))
             elif line.lower() == "submit":
-                calls.append(ToolCall(name="submit", args={}, raw_source=line))
+                if self._is_tool_allowed("submit"):
+                    calls.append(ToolCall(name="submit", args={}, raw_source=line))
 
         return calls
 
@@ -1169,52 +1186,52 @@ class ToolParser:
         if calls:
             return calls
 
-        # 2. Qwen-Agent tokens
-        calls = self._try_parse_qwen_agent(target)
-        if calls:
-            return calls
-
-        # 3. Mistral [TOOL_CALLS] tokens
-        calls = self._try_parse_mistral(target)
-        if calls:
-            return calls
-
-        # 4. Llama 3.1+ <|python_tag|>
-        calls = self._try_parse_llama_python_tag(target)
-        if calls:
-            return calls
-
-        # 5. XML / DSML / Anthropic <tool_use> / Hermes <tool_call>
+        # 2. XML / DSML / Anthropic <tool_use> / Hermes <tool_call>
         calls = self._try_parse_xml_or_dsml(target)
         if calls:
             return calls
 
-        # 6. ChatGLM / Legacy Qwen ✿FUNCTION✿
+        # 3. Qwen-Agent tokens
+        calls = self._try_parse_qwen_agent(target)
+        if calls:
+            return calls
+
+        # 4. ChatGLM / Legacy Qwen ✿FUNCTION✿
         calls = self._try_parse_chatglm(target)
         if calls:
             return calls
 
-        # 7. ReAct Action: / Action Input:
-        calls = self._try_parse_react(target)
+        # 5. Mistral [TOOL_CALLS] tokens
+        calls = self._try_parse_mistral(target)
         if calls:
             return calls
 
-        # 8. JSON (OpenAI formats, markdown blocks, conversational inline JSON)
+        # 6. Llama 3.1+ <|python_tag|>
+        calls = self._try_parse_llama_python_tag(target)
+        if calls:
+            return calls
+
+        # 7. JSON (OpenAI formats, markdown blocks, conversational inline JSON)
         calls = self._try_parse_json(target)
         if calls:
             return calls
 
-        # 9. Python function call syntax (read_file(...) or bash.call(...))
+        # 8. Python function call syntax (read_file(...) or bash.call(...))
         calls = self._try_parse_python_expr(target)
         if calls:
             return calls
 
-        # 10. Optional shell fallback
-        calls = self._try_parse_shell(raw)
+        # 9. ReAct Action: / Action Input:
+        calls = self._try_parse_react(target)
         if calls:
             return calls
 
-        preview = raw[:200] + ("..." if len(raw) > 200 else "")
+        # 10. Optional shell fallback
+        calls = self._try_parse_shell(target)
+        if calls:
+            return calls
+
+        preview = raw[:100] + ("..." if len(raw) > 100 else "")
         raise ToolError(f"No recognized tool call found in LLM response: {preview!r}")
 
     parse_many = parse_all

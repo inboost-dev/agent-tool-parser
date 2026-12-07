@@ -136,7 +136,25 @@ pub const BASH_MUTATION_OPS: &[&str] = &[
     "sed -i",
     "git apply",
     "git checkout",
+    "git reset",
+    "rm ",
+    "mv ",
+    "cp ",
+    "chmod ",
+    "chown ",
+    "dd ",
+    "truncate ",
+    "curl -o",
+    "wget -o",
+    "python -c",
+    "python3 -c",
+    "sh -c",
+    "bash -c",
+    "eval ",
+    "ln ",
 ];
+
+const SHELL_CHAIN_OPS: &[&str] = &[";", "&&", "||", "|", "`", "$("];
 
 /// Normalize tool name by lowercasing and resolving canonical mappings.
 pub fn normalize_tool_name(raw_name: &str) -> String {
@@ -188,17 +206,20 @@ pub fn categorize_tool(name: &str, args: Option<&Value>) -> ToolCategory {
                 Value::Object(map) => map
                     .get("command")
                     .or_else(|| map.get("cmd"))
+                    .or_else(|| map.get("shell_command"))
                     .and_then(|v| v.as_str())
                     .unwrap_or(""),
                 _ => "",
             };
             let cmd_lower = cmd_str.trim().to_lowercase();
             if !cmd_lower.is_empty() {
-                if TEST_CMD_PATTERNS.iter().any(|pat| cmd_lower.contains(pat)) {
-                    return ToolCategory::Test;
-                }
                 if BASH_MUTATION_OPS.iter().any(|op| cmd_lower.contains(op)) {
                     return ToolCategory::Edit;
+                }
+                if !SHELL_CHAIN_OPS.iter().any(|op| cmd_lower.contains(op))
+                    && TEST_CMD_PATTERNS.iter().any(|pat| cmd_lower.contains(pat))
+                {
+                    return ToolCategory::Test;
                 }
             }
         }

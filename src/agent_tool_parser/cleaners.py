@@ -24,22 +24,9 @@ _CODE_PARAM_KEYS_DEFAULT: set[str] = {
 _THINK_OPEN_RE = re.compile(r"<[｜|]?(?:think|thought|reasoning)[｜|]?>", re.IGNORECASE)
 _THINK_CLOSE_RE = re.compile(r"</[｜|]?(?:think|thought|reasoning)[｜|]?>", re.IGNORECASE)
 
-_TOOL_START_CANDIDATES = (
-    "<tool_call",
-    "<tool_calls",
-    "<tools",
-    "<tool",
-    "<invoke",
-    "<dsml",
-    "<call",
-    "<tool_use",
-    "<ant_tool_use",
-    "<action_start",
-    "<action_name",
-    "<python_tag",
-    "```",
-    "action:",
-    "✿function✿",
+_TOOL_START_RE = re.compile(
+    r"(?:<tool_call|<tool_calls|<tools|<tool|<invoke|<dsml|<call|<tool_use|<ant_tool_use|<action_start|<action_name|<python_tag|```|action:|✿function✿)",
+    re.IGNORECASE,
 )
 
 _CDATA_RE = re.compile(r"<!\[CDATA\[(.*?)(?:\]\]>|$)", re.DOTALL)
@@ -78,37 +65,45 @@ def strip_thinking(text: str) -> str:
     if "<" not in text:
         return text
 
-    open_m = _THINK_OPEN_RE.search(text)
-    if open_m:
-        after_open = text[open_m.end() :]
+    out: list[str] = []
+    cursor = 0
+    stripped_any = False
+
+    while True:
+        open_m = _THINK_OPEN_RE.search(text, cursor)
+        if not open_m:
+            break
+
+        abs_open_start = open_m.start()
+        abs_open_end = open_m.end()
+        after_open = text[abs_open_end:]
+
         # 1. Look for explicit closing tag
         close_m = _THINK_CLOSE_RE.search(after_open)
         if close_m:
-            before = text[: open_m.start()]
-            after = after_open[close_m.end() :]
-            result = before + after
-            if _THINK_OPEN_RE.search(result):
-                return strip_thinking(result)
-            return result.strip()
+            out.append(text[cursor:abs_open_start])
+            cursor = abs_open_end + close_m.end()
+            stripped_any = True
+            continue
 
         # 2. No closing tag: find first tool candidate
-        lower = after_open.lower()
-        min_pos = None
-        for cand in _TOOL_START_CANDIDATES:
-            pos = lower.find(cand)
-            if pos != -1:
-                if min_pos is None or pos < min_pos:
-                    min_pos = pos
-        if min_pos is not None:
-            before = text[: open_m.start()]
-            after = after_open[min_pos:]
-            return (before + after).strip()
+        tool_m = _TOOL_START_RE.search(after_open)
+        if tool_m:
+            out.append(text[cursor:abs_open_start])
+            out.append(after_open[tool_m.start() :])
+            return "".join(out).strip()
 
-        before = text[: open_m.start()].strip()
-        if before:
-            return before
+        before = text[cursor:abs_open_start].strip()
+        if before or out:
+            out.append(text[cursor:abs_open_start])
+            return "".join(out).strip()
 
-    return text
+        return text
+
+    if not stripped_any:
+        return text
+    out.append(text[cursor:])
+    return "".join(out).strip()
 
 
 def clean_param_val(val: str, is_code_param: bool = False) -> str:
@@ -208,7 +203,8 @@ def _is_valid_closing_quote(chars: list[str], curr_idx: int, is_key: bool, in_ob
             quote = chars[k]
             k += 1
             escape = False
-            while k < n:
+            key_limit = min(k + 256, n)
+            while k < key_limit:
                 c = chars[k]
                 if c == "\\" and not escape:
                     escape = True

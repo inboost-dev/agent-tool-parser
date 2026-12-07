@@ -83,6 +83,8 @@ enum ToolStreamFormat {
     ReAct,
 }
 
+const MAX_STREAM_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
 /// Token-by-token streaming tool parser.
 /// Processes incremental text chunks from SSE / LLM streaming connections, emitting
 /// real-time events (`ToolCallStarted`, `ToolCallArgumentsChunk`, `ToolCallCompleted`, `Thinking`, `Text`).
@@ -114,6 +116,17 @@ impl StreamingToolParser {
         }
     }
 
+    fn is_tool_allowed(&self, norm_name: &str) -> bool {
+        let trimmed = norm_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        match &self.config.allowed_tools {
+            Some(set) => set.contains(trimmed),
+            None => true,
+        }
+    }
+
     /// Access the underlying configuration.
     pub fn config(&self) -> &ToolParserConfig {
         &self.config
@@ -127,7 +140,18 @@ impl StreamingToolParser {
 
     /// Feed an incremental text chunk into the streaming parser and retrieve any resulting events.
     pub fn feed(&mut self, chunk: &str) -> Vec<StreamEvent> {
-        self.buffer.push_str(chunk);
+        if self.buffer.len().saturating_add(chunk.len()) > MAX_STREAM_BUFFER_BYTES {
+            let mut events = self.finish();
+            if chunk.len() <= MAX_STREAM_BUFFER_BYTES {
+                self.buffer.push_str(chunk);
+            } else {
+                let end = crate::parser::floor_char_boundary(chunk, MAX_STREAM_BUFFER_BYTES);
+                events.push(StreamEvent::Text(chunk[..end].to_string()));
+                return events;
+            }
+        } else {
+            self.buffer.push_str(chunk);
+        }
         let mut events = Vec::new();
 
         loop {
@@ -145,7 +169,7 @@ impl StreamingToolParser {
 
                     // 2. Check for XML / DSML invoke tag
                     static INVOKE_OPEN_RE: Lazy<Regex> = Lazy::new(|| {
-                        Regex::new(r#"(?is)<[｜|]*(?:dsml[｜|]*)?(?P<tag>tool_invoke|invoke|tool_call|call|tool|invocation|function_call|function|func|action|tool_use|ant_tool_use|function_use)(?:(?::|=)\s*['"]?(?P<colon_tool>[\w.:-]+)['"]?)?\b(?P<attrs>[^>]*)>"#).unwrap()
+                        Regex::new(r#"(?is)<[｜|]*(?:dsml[｜|]*)?(?P<tag>tool_invoke|invoke|tool_call|call|tool|invocation|function_call|function|func|action|tool_use|ant_tool_use|function_use|действие|вызов_функции|функция|инструмент)(?:(?::|=)\s*['"]?(?P<colon_tool>[\w.:-]+)['"]?)?\b(?P<attrs>[^>]*)>"#).unwrap()
                     });
 
                     if let Some(caps) = INVOKE_OPEN_RE.captures(&self.buffer) {
@@ -190,6 +214,39 @@ impl StreamingToolParser {
 
                         if let Some(name) = name_opt {
                             let norm_name = self.parser.normalize_name(&name);
+                            if self.is_tool_allowed(&norm_name) {
+                                if start > 0 {
+                                    events
+                                        .push(StreamEvent::Text(self.buffer[..start].to_string()));
+                                }
+
+                                events.push(StreamEvent::ToolCallStarted {
+                                    name: norm_name.clone(),
+                                    call_id: None,
+                                });
+
+                                self.buffer = self.buffer[end..].to_string();
+                                self.state = StreamState::InToolCall {
+                                    name: norm_name,
+                                    call_id: None,
+                                    format: ToolStreamFormat::XmlDsml,
+                                    body_start_in_buf: 0,
+                                    last_emitted_body_len: 0,
+                                };
+                                continue;
+                            }
+                        }
+                    }
+
+                    // 3. Check for Native DeepSeek token
+                    if let Some(caps) = NATIVE_TOKEN_START_RE.captures(&self.buffer) {
+                        let m = caps.get(0).unwrap();
+                        let start = m.start();
+                        let end = m.end();
+                        let name = caps.name("name").unwrap().as_str().trim();
+                        let norm_name = self.parser.normalize_name(name);
+
+                        if self.is_tool_allowed(&norm_name) {
                             if start > 0 {
                                 events.push(StreamEvent::Text(self.buffer[..start].to_string()));
                             }
@@ -203,40 +260,12 @@ impl StreamingToolParser {
                             self.state = StreamState::InToolCall {
                                 name: norm_name,
                                 call_id: None,
-                                format: ToolStreamFormat::XmlDsml,
+                                format: ToolStreamFormat::NativeToken,
                                 body_start_in_buf: 0,
                                 last_emitted_body_len: 0,
                             };
                             continue;
                         }
-                    }
-
-                    // 3. Check for Native DeepSeek token
-                    if let Some(caps) = NATIVE_TOKEN_START_RE.captures(&self.buffer) {
-                        let m = caps.get(0).unwrap();
-                        let start = m.start();
-                        let end = m.end();
-                        let name = caps.name("name").unwrap().as_str().trim();
-                        let norm_name = self.parser.normalize_name(name);
-
-                        if start > 0 {
-                            events.push(StreamEvent::Text(self.buffer[..start].to_string()));
-                        }
-
-                        events.push(StreamEvent::ToolCallStarted {
-                            name: norm_name.clone(),
-                            call_id: None,
-                        });
-
-                        self.buffer = self.buffer[end..].to_string();
-                        self.state = StreamState::InToolCall {
-                            name: norm_name,
-                            call_id: None,
-                            format: ToolStreamFormat::NativeToken,
-                            body_start_in_buf: 0,
-                            last_emitted_body_len: 0,
-                        };
-                        continue;
                     }
 
                     // 4. Check for Qwen Action token
@@ -247,24 +276,26 @@ impl StreamingToolParser {
                         let name = caps.name("name").unwrap().as_str().trim();
                         let norm_name = self.parser.normalize_name(name);
 
-                        if start > 0 {
-                            events.push(StreamEvent::Text(self.buffer[..start].to_string()));
+                        if self.is_tool_allowed(&norm_name) {
+                            if start > 0 {
+                                events.push(StreamEvent::Text(self.buffer[..start].to_string()));
+                            }
+
+                            events.push(StreamEvent::ToolCallStarted {
+                                name: norm_name.clone(),
+                                call_id: None,
+                            });
+
+                            self.buffer = self.buffer[end..].to_string();
+                            self.state = StreamState::InToolCall {
+                                name: norm_name,
+                                call_id: None,
+                                format: ToolStreamFormat::Qwen,
+                                body_start_in_buf: 0,
+                                last_emitted_body_len: 0,
+                            };
+                            continue;
                         }
-
-                        events.push(StreamEvent::ToolCallStarted {
-                            name: norm_name.clone(),
-                            call_id: None,
-                        });
-
-                        self.buffer = self.buffer[end..].to_string();
-                        self.state = StreamState::InToolCall {
-                            name: norm_name,
-                            call_id: None,
-                            format: ToolStreamFormat::Qwen,
-                            body_start_in_buf: 0,
-                            last_emitted_body_len: 0,
-                        };
-                        continue;
                     }
 
                     // 5. Check for ReAct notation
@@ -275,24 +306,26 @@ impl StreamingToolParser {
                         let name = caps.name("name").unwrap().as_str().trim();
                         let norm_name = self.parser.normalize_name(name);
 
-                        if start > 0 {
-                            events.push(StreamEvent::Text(self.buffer[..start].to_string()));
+                        if self.is_tool_allowed(&norm_name) {
+                            if start > 0 {
+                                events.push(StreamEvent::Text(self.buffer[..start].to_string()));
+                            }
+
+                            events.push(StreamEvent::ToolCallStarted {
+                                name: norm_name.clone(),
+                                call_id: None,
+                            });
+
+                            self.buffer = self.buffer[end..].to_string();
+                            self.state = StreamState::InToolCall {
+                                name: norm_name,
+                                call_id: None,
+                                format: ToolStreamFormat::ReAct,
+                                body_start_in_buf: 0,
+                                last_emitted_body_len: 0,
+                            };
+                            continue;
                         }
-
-                        events.push(StreamEvent::ToolCallStarted {
-                            name: norm_name.clone(),
-                            call_id: None,
-                        });
-
-                        self.buffer = self.buffer[end..].to_string();
-                        self.state = StreamState::InToolCall {
-                            name: norm_name,
-                            call_id: None,
-                            format: ToolStreamFormat::ReAct,
-                            body_start_in_buf: 0,
-                            last_emitted_body_len: 0,
-                        };
-                        continue;
                     }
 
                     // 6. Check for Markdown JSON block
@@ -304,25 +337,28 @@ impl StreamingToolParser {
                                 let name = ncaps.name("name").unwrap().as_str().trim();
                                 let norm_name = self.parser.normalize_name(name);
 
-                                if cb_idx > 0 {
-                                    events
-                                        .push(StreamEvent::Text(self.buffer[..cb_idx].to_string()));
+                                if self.is_tool_allowed(&norm_name) {
+                                    if cb_idx > 0 {
+                                        events.push(StreamEvent::Text(
+                                            self.buffer[..cb_idx].to_string(),
+                                        ));
+                                    }
+
+                                    events.push(StreamEvent::ToolCallStarted {
+                                        name: norm_name.clone(),
+                                        call_id: None,
+                                    });
+
+                                    self.buffer = self.buffer[cb_idx..].to_string();
+                                    self.state = StreamState::InToolCall {
+                                        name: norm_name,
+                                        call_id: None,
+                                        format: ToolStreamFormat::MarkdownJson,
+                                        body_start_in_buf: 0,
+                                        last_emitted_body_len: 0,
+                                    };
+                                    continue;
                                 }
-
-                                events.push(StreamEvent::ToolCallStarted {
-                                    name: norm_name.clone(),
-                                    call_id: None,
-                                });
-
-                                self.buffer = self.buffer[cb_idx..].to_string();
-                                self.state = StreamState::InToolCall {
-                                    name: norm_name,
-                                    call_id: None,
-                                    format: ToolStreamFormat::MarkdownJson,
-                                    body_start_in_buf: 0,
-                                    last_emitted_body_len: 0,
-                                };
-                                continue;
                             }
                         }
 
@@ -374,9 +410,12 @@ impl StreamingToolParser {
 
                     // Emit thinking delta up to potential tag prefix "</think>" (max 8 chars)
                     if self.buffer.len() > 8 {
-                        let emit_len = self.buffer.len() - 8;
-                        events.push(StreamEvent::Thinking(self.buffer[..emit_len].to_string()));
-                        self.buffer = self.buffer[emit_len..].to_string();
+                        let emit_len =
+                            crate::parser::floor_char_boundary(&self.buffer, self.buffer.len() - 8);
+                        if emit_len > 0 {
+                            events.push(StreamEvent::Thinking(self.buffer[..emit_len].to_string()));
+                            self.buffer = self.buffer[emit_len..].to_string();
+                        }
                     }
                     break;
                 }
@@ -473,7 +512,7 @@ impl StreamingToolParser {
                     }
 
                     // If not completed, emit incremental argument delta
-                    let reserve = match format {
+                    let reserve: usize = match format {
                         ToolStreamFormat::XmlDsml => 16,
                         ToolStreamFormat::NativeToken => 20,
                         ToolStreamFormat::Qwen => 16,
@@ -481,36 +520,28 @@ impl StreamingToolParser {
                         ToolStreamFormat::ReAct => 10,
                     };
 
-                    let char_count = self.buffer.chars().count();
-                    if char_count > reserve + *last_emitted_body_len {
-                        let emit_char_end = char_count - reserve;
-                        let last_byte_start = self
-                            .buffer
-                            .char_indices()
-                            .nth(*last_emitted_body_len)
-                            .map(|(idx, _)| idx)
-                            .unwrap_or(self.buffer.len());
-                        let emit_byte_end = self
-                            .buffer
-                            .char_indices()
-                            .nth(emit_char_end)
-                            .map(|(idx, _)| idx)
-                            .unwrap_or(self.buffer.len());
-
-                        let delta = &self.buffer[last_byte_start..emit_byte_end];
-                        if !delta.is_empty() {
-                            events.push(StreamEvent::ToolCallArgumentsChunk {
+                    if let Some((emit_byte_end, _)) = self
+                        .buffer
+                        .char_indices()
+                        .rev()
+                        .nth(reserve.saturating_sub(1))
+                    {
+                        if emit_byte_end > *last_emitted_body_len {
+                            let delta = &self.buffer[*last_emitted_body_len..emit_byte_end];
+                            if !delta.is_empty() {
+                                events.push(StreamEvent::ToolCallArgumentsChunk {
+                                    name: name.clone(),
+                                    delta: delta.to_string(),
+                                });
+                            }
+                            self.state = StreamState::InToolCall {
                                 name: name.clone(),
-                                delta: delta.to_string(),
-                            });
+                                call_id: call_id.clone(),
+                                format: *format,
+                                body_start_in_buf: 0,
+                                last_emitted_body_len: emit_byte_end,
+                            };
                         }
-                        self.state = StreamState::InToolCall {
-                            name: name.clone(),
-                            call_id: call_id.clone(),
-                            format: *format,
-                            body_start_in_buf: 0,
-                            last_emitted_body_len: emit_char_end,
-                        };
                     }
                     break;
                 }

@@ -7,16 +7,21 @@ import json
 from typing import Any
 
 
-def canonical_sort_keys(data: Any) -> Any:
+def canonical_sort_keys(data: Any, _depth: int = 0) -> Any:
     """Recursively sort dictionary keys for deterministic serialization.
 
     Ensures that identical payloads always yield identical JSON byte representations,
     maximizing KV-cache prefix hits across inference engines (vLLM, SGLang, Ollama, DeepSeek).
     """
+    if _depth > 64:
+        return data
     if isinstance(data, dict):
-        return {k: canonical_sort_keys(v) for k, v in sorted(data.items())}
+        return {
+            k: canonical_sort_keys(v, _depth=_depth + 1)
+            for k, v in sorted(data.items(), key=lambda kv: str(kv[0]))
+        }
     if isinstance(data, list):
-        return [canonical_sort_keys(item) for item in data]
+        return [canonical_sort_keys(item, _depth=_depth + 1) for item in data]
     return data
 
 
@@ -75,8 +80,12 @@ def canonicalize_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, 
     # Stable sort by function name, then by call ID
     aligned_calls.sort(
         key=lambda x: (
-            x.get("function", {}).get("name", "") if isinstance(x.get("function"), dict) else "",
-            str(x.get("id", "")),
+            (
+                x.get("function", {}).get("name", "")
+                if isinstance(x, dict) and isinstance(x.get("function"), dict)
+                else ""
+            ),
+            str(x.get("id", "")) if isinstance(x, dict) else "",
         )
     )
     return aligned_calls

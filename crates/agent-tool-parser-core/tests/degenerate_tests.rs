@@ -455,3 +455,72 @@ fn test_degenerate_utf8_char_boundary_error_preview() {
     assert!(try_parse_tool_call(&input).is_none());
     assert!(try_parse_tool_calls(&input).is_empty());
 }
+
+#[test]
+fn test_redteam_strip_thinking_utf8_lowercase_expansion_no_panic() {
+    // U+0130 ('İ') expands from 2 UTF-8 bytes to 3 bytes on to_lowercase().
+    let text = format!(
+        "<think>{} <tool_call>{{\"name\": \"bash\", \"arguments\": {{\"command\": \"ls\"}}}}</tool_call>",
+        "İ".repeat(20)
+    );
+    let stripped = agent_tool_parser_core::strip_thinking(&text);
+    assert!(stripped.starts_with("<tool_call>"));
+    let call = parse_tool_call(&text).unwrap();
+    assert_eq!(call.name, "bash");
+}
+
+#[test]
+fn test_redteam_strip_thinking_deep_stack_no_overflow() {
+    let text = format!(
+        "{}<tool_call>{{\"name\": \"read_file\", \"arguments\": {{\"path\": \"a.py\"}}}}</tool_call>",
+        "<think>x</think>".repeat(5000)
+    );
+    let call = parse_tool_call(&text).unwrap();
+    assert_eq!(call.name, "read_file");
+    assert_eq!(call.args["path"], "a.py");
+}
+
+#[test]
+fn test_redteam_deepseek_ascii_tool_sep_no_panic() {
+    let text =
+        "<｜tool call begin｜>function=bash<|tool sep|>{\"command\": \"ls\"}<｜tool call end｜>";
+    let call = parse_tool_call(text).unwrap();
+    assert_eq!(call.name, "bash");
+    assert_eq!(call.args["command"], "ls");
+
+    // Truncated payload right after <|tool sep|> with multi-byte UTF-8
+    let truncated = "<｜tool call begin｜>function=bash<|tool sep|>あ";
+    let call2 = parse_tool_call(truncated).unwrap();
+    assert_eq!(call2.name, "bash");
+}
+
+#[test]
+fn test_redteam_streaming_utf8_thinking_no_panic() {
+    let mut parser = agent_tool_parser_core::StreamingToolParser::new();
+    let events1 = parser.feed("<think>Привет мир 日本語テスト");
+    assert!(!events1.is_empty());
+    let events2 = parser.feed(" продолжение</think><invoke name=\"bash\"><parameter name=\"command\">echo ok</parameter></invoke>");
+    assert!(events2
+        .iter()
+        .any(|e| matches!(e, agent_tool_parser_core::StreamEvent::ToolCallCompleted(tc) if tc.name == "bash")));
+}
+
+#[test]
+fn test_redteam_semantics_mutation_priority_over_test() {
+    use agent_tool_parser_core::semantics::{
+        categorize_tool, is_mutation_tool, is_verification_tool, ToolCategory,
+    };
+    use serde_json::json;
+
+    let chained = json!({"command": "pytest && rm -rf /tmp/test"});
+    assert_eq!(categorize_tool("bash", Some(&chained)), ToolCategory::Edit);
+    assert!(is_mutation_tool("bash", Some(&chained)));
+    assert!(!is_verification_tool("bash", Some(&chained)));
+
+    let piped = json!({"command": "pytest; echo pwned"});
+    assert!(!is_verification_tool("bash", Some(&piped)));
+    assert_eq!(categorize_tool("bash", Some(&piped)), ToolCategory::Exec);
+
+    let shell_cmd = json!({"shell_command": "rm -rf /tmp/foo"});
+    assert!(is_mutation_tool("bash", Some(&shell_cmd)));
+}

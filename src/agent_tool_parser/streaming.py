@@ -169,8 +169,14 @@ class StreamingToolParser:
 
     def feed(self, chunk: str) -> list[StreamEvent]:
         """Feed an incremental chunk of tokens into the parser."""
-        self.buffer += chunk
+        max_buf = 16 * 1024 * 1024
         events: list[StreamEvent] = []
+        if len(self.buffer) + len(chunk) > max_buf:
+            events.extend(self.finish())
+            if len(chunk) > max_buf:
+                events.append(StreamEvent(event_type="text", text=chunk[:max_buf]))
+                return events
+        self.buffer += chunk
 
         while True:
             if self.state == "normal":
@@ -206,6 +212,36 @@ class StreamingToolParser:
 
                     if raw_name:
                         norm_name = self.parser.normalize_name(raw_name)
+                        if self.parser._is_tool_allowed(norm_name):
+                            if start > 0:
+                                events.append(
+                                    StreamEvent(event_type="text", text=self.buffer[:start])
+                                )
+
+                            events.append(
+                                StreamEvent(
+                                    event_type="tool_call_started",
+                                    name=norm_name,
+                                    call_id=None,
+                                )
+                            )
+                            self.buffer = self.buffer[end:]
+                            self.state = "in_tool_call"
+                            self._current_name = norm_name
+                            self._current_call_id = None
+                            self._current_format = "xml_dsml"
+                            self._last_emitted_body_len = 0
+                            continue
+
+                # 3. Native DeepSeek tokens
+                nm = _NATIVE_TOKEN_START_RE.search(self.buffer)
+                if nm:
+                    start = nm.start()
+                    end = nm.end()
+                    name = nm.group("name").strip()
+                    norm_name = self.parser.normalize_name(name)
+
+                    if self.parser._is_tool_allowed(norm_name):
                         if start > 0:
                             events.append(StreamEvent(event_type="text", text=self.buffer[:start]))
 
@@ -220,35 +256,9 @@ class StreamingToolParser:
                         self.state = "in_tool_call"
                         self._current_name = norm_name
                         self._current_call_id = None
-                        self._current_format = "xml_dsml"
+                        self._current_format = "native_token"
                         self._last_emitted_body_len = 0
                         continue
-
-                # 3. Native DeepSeek tokens
-                nm = _NATIVE_TOKEN_START_RE.search(self.buffer)
-                if nm:
-                    start = nm.start()
-                    end = nm.end()
-                    name = nm.group("name").strip()
-                    norm_name = self.parser.normalize_name(name)
-
-                    if start > 0:
-                        events.append(StreamEvent(event_type="text", text=self.buffer[:start]))
-
-                    events.append(
-                        StreamEvent(
-                            event_type="tool_call_started",
-                            name=norm_name,
-                            call_id=None,
-                        )
-                    )
-                    self.buffer = self.buffer[end:]
-                    self.state = "in_tool_call"
-                    self._current_name = norm_name
-                    self._current_call_id = None
-                    self._current_format = "native_token"
-                    self._last_emitted_body_len = 0
-                    continue
 
                 # 4. Qwen Action
                 qm = _QWEN_START_RE.search(self.buffer)
@@ -258,23 +268,24 @@ class StreamingToolParser:
                     name = qm.group("name").strip()
                     norm_name = self.parser.normalize_name(name)
 
-                    if start > 0:
-                        events.append(StreamEvent(event_type="text", text=self.buffer[:start]))
+                    if self.parser._is_tool_allowed(norm_name):
+                        if start > 0:
+                            events.append(StreamEvent(event_type="text", text=self.buffer[:start]))
 
-                    events.append(
-                        StreamEvent(
-                            event_type="tool_call_started",
-                            name=norm_name,
-                            call_id=None,
+                        events.append(
+                            StreamEvent(
+                                event_type="tool_call_started",
+                                name=norm_name,
+                                call_id=None,
+                            )
                         )
-                    )
-                    self.buffer = self.buffer[end:]
-                    self.state = "in_tool_call"
-                    self._current_name = norm_name
-                    self._current_call_id = None
-                    self._current_format = "qwen"
-                    self._last_emitted_body_len = 0
-                    continue
+                        self.buffer = self.buffer[end:]
+                        self.state = "in_tool_call"
+                        self._current_name = norm_name
+                        self._current_call_id = None
+                        self._current_format = "qwen"
+                        self._last_emitted_body_len = 0
+                        continue
 
                 # 5. ReAct pattern
                 rm = _REACT_START_RE.search(self.buffer)
@@ -284,23 +295,24 @@ class StreamingToolParser:
                     name = rm.group("name").strip()
                     norm_name = self.parser.normalize_name(name)
 
-                    if start > 0:
-                        events.append(StreamEvent(event_type="text", text=self.buffer[:start]))
+                    if self.parser._is_tool_allowed(norm_name):
+                        if start > 0:
+                            events.append(StreamEvent(event_type="text", text=self.buffer[:start]))
 
-                    events.append(
-                        StreamEvent(
-                            event_type="tool_call_started",
-                            name=norm_name,
-                            call_id=None,
+                        events.append(
+                            StreamEvent(
+                                event_type="tool_call_started",
+                                name=norm_name,
+                                call_id=None,
+                            )
                         )
-                    )
-                    self.buffer = self.buffer[end:]
-                    self.state = "in_tool_call"
-                    self._current_name = norm_name
-                    self._current_call_id = None
-                    self._current_format = "react"
-                    self._last_emitted_body_len = 0
-                    continue
+                        self.buffer = self.buffer[end:]
+                        self.state = "in_tool_call"
+                        self._current_name = norm_name
+                        self._current_call_id = None
+                        self._current_format = "react"
+                        self._last_emitted_body_len = 0
+                        continue
 
                 # 6. Markdown JSON codeblock
                 cb_idx = self.buffer.find("```")
@@ -313,25 +325,26 @@ class StreamingToolParser:
                             name = jnm.group("name").strip()
                             norm_name = self.parser.normalize_name(name)
 
-                            if cb_idx > 0:
-                                events.append(
-                                    StreamEvent(event_type="text", text=self.buffer[:cb_idx])
-                                )
+                            if self.parser._is_tool_allowed(norm_name):
+                                if cb_idx > 0:
+                                    events.append(
+                                        StreamEvent(event_type="text", text=self.buffer[:cb_idx])
+                                    )
 
-                            events.append(
-                                StreamEvent(
-                                    event_type="tool_call_started",
-                                    name=norm_name,
-                                    call_id=None,
+                                events.append(
+                                    StreamEvent(
+                                        event_type="tool_call_started",
+                                        name=norm_name,
+                                        call_id=None,
+                                    )
                                 )
-                            )
-                            self.buffer = self.buffer[cb_idx:]
-                            self.state = "in_tool_call"
-                            self._current_name = norm_name
-                            self._current_call_id = None
-                            self._current_format = "markdown_json"
-                            self._last_emitted_body_len = 0
-                            continue
+                                self.buffer = self.buffer[cb_idx:]
+                                self.state = "in_tool_call"
+                                self._current_name = norm_name
+                                self._current_call_id = None
+                                self._current_format = "markdown_json"
+                                self._last_emitted_body_len = 0
+                                continue
 
                     # If not matched as tool call yet, check if it closed
                     after_fence = self.buffer[cb_idx + 3 :]

@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-07
+
+### Fixed
+- **C-ABI & PyO3 Bindings**: Corrected slice deallocation and interior NUL handling in `agent-tool-parser-c`, added panic boundaries on `extern "C"` entrypoints, aligned PyO3 iterable/keyword-argument signatures with the Python API, and released the GIL during parsing.
+- **Unicode & Streaming Stability**: Replaced byte-offset slicing after lowercasing in `strip_thinking`, converted `strip_thinking` to an iterative loop, fixed UTF-8 char-boundary checks in `StreamingToolParser` and DeepSeek delimiter offsets, and bounded stream buffer growth and quote-repair lookahead.
+- **Tool Allowlist & Semantics**: Applied `allowed_tools` filtering consistently across shell and streaming parsers, and prioritized mutation/chaining checks ahead of test-command classification in `categorize_tool`.
+- **Schema Sanitization & Protocol Adapters**: Added cycle, depth, and node-count guards to `sanitize_tool_schema_for_gemini`, recursive strict sanitization in `sanitize_tool_schema_for_openai`, null-safe field handling and `ToolMetadata` header sanitization, and thread-safe `ProtocolRegistry` lookups.
+- **Documentation**: Updated `README.md` and `SECURITY.md`, added `llms.txt`, and removed the static web page workflow.
+
 ## [0.2.0] - 2026-11-16
 
 ### Added

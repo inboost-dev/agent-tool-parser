@@ -1,0 +1,70 @@
+# agent-tool-parser
+
+> Passive, zero-dependency tool-call parser, JSON repairer, schema sanitizer, and cross-provider protocol bridge (OpenAI, Anthropic, Gemini, MCP) with dual-engine parity (pure Python + compiled Rust/PyO3).
+
+## Runtime Dispatch
+
+- Package: `agent_tool_parser` (`src/agent_tool_parser/__init__.py`)
+- Acceleration flag: `ACCELERATED: bool` (`True` when `_accelerated` PyO3 extension is loaded)
+- Force pure-Python fallback: set environment variable `AGENT_TOOL_PARSER_NO_EXT=1`
+
+## Python Public API
+
+### Extraction & Repair
+- `parse_tool_call(text: str, *, allowed_tools=None, code_param_keys=None, tool_aliases=None, param_aliases=None) -> ToolCall` — raises `ToolError` if no valid call is found.
+- `parse_tool_calls(text: str, *, allowed_tools=None, ...) -> list[ToolCall]` — raises `ToolError` if empty.
+- `try_parse_tool_call(text: str, *, allowed_tools=None, ...) -> ToolCall | None` — returns `None` on failure.
+- `try_parse_tool_calls(text: str, *, allowed_tools=None, ...) -> list[ToolCall]` — returns `[]` on failure.
+- `extract_raw_tool_calls(text: str) -> list[RawToolCall]` — zero-copy structural scan before JSON deserialization.
+- `safe_json_loads(s: str, default: Any = None) -> Any` — repairs trailing commas, single quotes, unquoted keys, and unescaped inner quotes.
+- `clean_json_str(s: str) -> str`
+- `repair_unescaped_quotes(s: str) -> str`
+- `strip_thinking(text: str) -> str`
+
+### Streaming
+- `StreamingToolParser(allowed_tools=None, tool_aliases=None, param_aliases=None)`
+  - `.feed(chunk: str) -> list[StreamEvent]`
+  - `.finish() -> list[StreamEvent]`
+  - `StreamEvent`: `.is_text`, `.is_thinking`, `.is_tool_call_started`, `.is_tool_call_arguments_chunk`, `.is_tool_call_completed`
+  - Buffer cap: `MAX_STREAM_BUFFER_BYTES = 16 * 1024 * 1024` (16 MiB).
+
+### Schema Sanitization & MCP
+- `sanitize_tool_schema_for_gemini(schema: dict) -> dict` — resolves `$defs`/`$ref` (depth limit 32, node limit 4096, cycle-safe), flattens `anyOf`, removes `$schema`, `default`, `examples`, `additionalProperties`.
+- `sanitize_tool_schema_for_openai(schema: dict, strict: bool = True) -> dict` — sets `additionalProperties=False` and populates `required` recursively.
+- `to_mcp_tool_call(output: str | dict) -> dict` — returns JSON-RPC 2.0 `{"jsonrpc": "2.0", "method": "tools/call", "params": {"name": ..., "arguments": ...}}`.
+- `to_mcp_call_result(content: Any, is_error: bool = False) -> dict` — returns MCP `CallToolResult`.
+- `convert_tool_definitions(tools: list[dict], from_format: str, to_format: str) -> list[dict]`
+- `convert_tool_calls(calls: list[dict], from_format: str, to_format: str) -> list[dict]`
+- `convert_tool_results(results: list[dict], from_format: str, to_format: str) -> list[dict]`
+
+### Cross-Provider Translation & Governance
+- `translate_request(payload: dict, from_format: str, to_format: str, override_model: str | None = None) -> dict`
+- `translate_response(payload: dict, from_format: str, to_format: str, model: str | None = None) -> dict`
+- `create_streaming_transformer(from_format: str, to_format: str, model: str | None = None) -> StreamingProtocolTransformer`
+  - `.transform_sse_line(line: str) -> list[str]`
+- `ProtocolRegistry` — thread-safe registry with built-in formats (`openai`, `claude`/`anthropic`, `gemini`, `mcp`) and provider presets (`copilot`, `cursor`, `opencode`, `deepseek`, `mistral`, `vllm`, `ollama`, `azure`).
+- `ToolMetadata(...).to_headers(prefix: str = "x-a2a-") -> dict[str, str]` — strips `\r`/`\n`/control characters.
+- `ToolMetadata.from_headers(headers: dict[str, str], prefix: str = "x-a2a-") -> ToolMetadata`
+
+### Semantics & KV-Cache Canonicalization
+- `ToolCall`: `.name`, `.args`, `.call_id`, `.category`, `.normalized_name`, `.normalized_args`, `.is_mutation`, `.is_verification`, `.is_execution`, `.is_read`, `.is_search`, `.is_submit`, `.to_canonical_json()`, `.to_openai_tool_call(call_id=None, canonical=True)`.
+- `categorize_tool(name: str, args: dict | None = None) -> ToolCategory` — classifies into `EDIT`, `EXEC`, `READ`, `SEARCH`, `TEST`, `SUBMIT`, `L0_ACCEL`. Chained shell commands (`;`, `&&`, `||`, `|`, `` ` ``, `$(`) or mutating commands (`rm`, `mv`, `chmod`, `python -c`, etc.) are classified as `EXEC` (`is_mutation=True`), never `TEST`.
+- `canonicalize_tool_calls(tool_calls: list[dict]) -> list[dict]` — deterministic key & array sorting for prefix KV-cache reuse.
+
+## Key Source Files
+- [src/agent_tool_parser/__init__.py](src/agent_tool_parser/__init__.py): Public exports & Rust/Python dispatch
+- [src/agent_tool_parser/parser.py](src/agent_tool_parser/parser.py): Pure-Python extraction engine
+- [src/agent_tool_parser/streaming.py](src/agent_tool_parser/streaming.py): Pure-Python streaming parser
+- [src/agent_tool_parser/universal.py](src/agent_tool_parser/universal.py): Protocol IR, schema sanitizers, MCP & A2A bridge
+- [src/agent_tool_parser/semantics.py](src/agent_tool_parser/semantics.py): Tool categorization & alias normalization
+- [crates/agent-tool-parser-core/src/lib.rs](crates/agent-tool-parser-core/src/lib.rs): Rust core crate root
+- [crates/agent-tool-parser-py/src/lib.rs](crates/agent-tool-parser-py/src/lib.rs): PyO3 Python bindings
+- [crates/agent-tool-parser-c/src/lib.rs](crates/agent-tool-parser-c/src/lib.rs): C-ABI exports (`agent_tool_parser.h`)
+- [bindings/go/agenttoolparser/parser.go](bindings/go/agenttoolparser/parser.go): Go cgo bindings
+
+## Development & Verification Commands
+- Rust: `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+- Python (Native PyO3): `pytest -q`
+- Python (Pure Fallback): `AGENT_TOOL_PARSER_NO_EXT=1 pytest -q`
+- Python Lint & Types: `ruff check src tests && ruff format --check src tests && mypy src`
+- Go: `cargo build --release -p agent-tool-parser-c && LD_LIBRARY_PATH="$(pwd)/target/release:$LD_LIBRARY_PATH" go test -v ./bindings/go/agenttoolparser/...`

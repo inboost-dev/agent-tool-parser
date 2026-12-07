@@ -15,6 +15,8 @@ from __future__ import annotations
 import abc
 import copy
 import json
+import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -158,6 +160,7 @@ class StreamingState:
     active_block_index: int = 0
     # Accumulation buffers
     accumulated_arguments: dict[int, str] = field(default_factory=dict)
+    tool_call_names: dict[int, str] = field(default_factory=dict)
     accumulated_text: str = ""
     accumulated_thinking: str = ""
 
@@ -235,12 +238,14 @@ class OpenAIProtocolAdapter(BaseProtocolAdapter):
                 )
 
         # Messages
-        for msg in payload.get("messages", []):
+        for msg in payload.get("messages") or []:
+            if not isinstance(msg, dict):
+                continue
             role = msg.get("role")
             content = msg.get("content", "")
             thinking = msg.get("reasoning_content") or msg.get("thinking")
 
-            if role == "system":
+            if role in ("system", "developer"):
                 sys_str = content if isinstance(content, str) else json.dumps(content)
                 if req.system:
                     req.system += "\n\n" + sys_str
@@ -387,7 +392,9 @@ class OpenAIProtocolAdapter(BaseProtocolAdapter):
                             "type": "function",
                             "function": {
                                 "name": tc.name,
-                                "arguments": tc.raw_arguments or json.dumps(tc.arguments),
+                                "arguments": json.dumps(tc.arguments)
+                                if tc.arguments
+                                else (tc.raw_arguments or "{}"),
                             },
                         }
                         for tc in msg.tool_calls
@@ -472,7 +479,9 @@ class OpenAIProtocolAdapter(BaseProtocolAdapter):
         if tc_list and finish_reason == "stop":
             finish_reason = "tool_calls"
 
-        usage = payload.get("usage", {})
+        usage = payload.get("usage") or {}
+        if not isinstance(usage, dict):
+            usage = {}
         return CanonicalResponse(
             content=content,
             model=model or payload.get("model", "default-model"),
@@ -497,7 +506,9 @@ class OpenAIProtocolAdapter(BaseProtocolAdapter):
                     "type": "function",
                     "function": {
                         "name": tc.name,
-                        "arguments": tc.raw_arguments or json.dumps(tc.arguments),
+                        "arguments": json.dumps(tc.arguments)
+                        if tc.arguments
+                        else (tc.raw_arguments or "{}"),
                     },
                 }
                 for tc in resp.tool_calls
@@ -516,20 +527,26 @@ class OpenAIProtocolAdapter(BaseProtocolAdapter):
         }
 
     def parse_chunk(self, chunk: dict[str, Any], state: StreamingState) -> CanonicalChunk:
-        choices = chunk.get("choices", [])
-        if not choices:
+        choices = chunk.get("choices") or []
+        if not choices or not isinstance(choices, list):
             return CanonicalChunk(raw_chunk=chunk)
 
-        choice = choices[0]
-        delta = choice.get("delta", {})
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        delta = choice.get("delta") or {}
+        if not isinstance(delta, dict):
+            delta = {}
         text_delta = delta.get("content")
         thinking_delta = delta.get("reasoning_content") or delta.get("thinking")
 
         tool_deltas: list[CanonicalDeltaToolCall] = []
-        for tc in delta.get("tool_calls", []):
+        for tc in delta.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
             idx = tc.get("index", 0)
             tc_id = tc.get("id")
-            fn = tc.get("function", {})
+            fn = tc.get("function") or {}
+            if not isinstance(fn, dict):
+                fn = {}
             fn_name = fn.get("name")
             args_delta = fn.get("arguments", "")
             tool_deltas.append(
@@ -544,7 +561,7 @@ class OpenAIProtocolAdapter(BaseProtocolAdapter):
         finish_raw = choice.get("finish_reason")
         finish_reason: Literal["stop", "length", "tool_calls", "content_filter"] | None = None
         if finish_raw:
-            f_lower = finish_raw.lower()
+            f_lower = str(finish_raw).lower()
             if "tool" in f_lower:
                 finish_reason = "tool_calls"
             elif "len" in f_lower or "max" in f_lower:
@@ -552,7 +569,9 @@ class OpenAIProtocolAdapter(BaseProtocolAdapter):
             else:
                 finish_reason = "stop"
 
-        usage = chunk.get("usage", {})
+        usage = chunk.get("usage") or {}
+        if not isinstance(usage, dict):
+            usage = {}
         return CanonicalChunk(
             text_delta=text_delta,
             thinking_delta=thinking_delta,
@@ -884,15 +903,17 @@ class AnthropicProtocolAdapter(BaseProtocolAdapter):
         elif stop_raw == "max_tokens":
             finish_reason = "length"
 
-        usage = payload.get("usage", {})
+        usage = payload.get("usage") or {}
+        if not isinstance(usage, dict):
+            usage = {}
         return CanonicalResponse(
             content="".join(text_parts) if text_parts else None,
             model=model or payload.get("model", "claude-3-5-sonnet"),
             tool_calls=tool_calls,
             thinking=thinking_text,
             finish_reason=finish_reason,
-            prompt_tokens=usage.get("input_tokens", 0),
-            completion_tokens=usage.get("output_tokens", 0),
+            prompt_tokens=usage.get("input_tokens", 0) or 0,
+            completion_tokens=usage.get("output_tokens", 0) or 0,
             raw_response=payload,
         )
 
@@ -976,14 +997,16 @@ class AnthropicProtocolAdapter(BaseProtocolAdapter):
             elif stop:
                 finish_reason = "stop"
 
-        usage = chunk.get("usage", {})
+        usage = chunk.get("usage") or {}
+        if not isinstance(usage, dict):
+            usage = {}
         return CanonicalChunk(
             text_delta=text_delta,
             thinking_delta=thinking_delta,
             tool_call_deltas=tool_deltas,
             finish_reason=finish_reason,
-            prompt_tokens=usage.get("input_tokens", 0),
-            completion_tokens=usage.get("output_tokens", 0),
+            prompt_tokens=usage.get("input_tokens", 0) or 0,
+            completion_tokens=usage.get("output_tokens", 0) or 0,
             raw_chunk=chunk,
         )
 
@@ -1115,7 +1138,9 @@ class GeminiProtocolAdapter(BaseProtocolAdapter):
 
     def parse_request(self, payload: dict[str, Any]) -> CanonicalRequest:
         req = CanonicalRequest(model=payload.get("model", "gemini-2.5-pro"))
-        gc = payload.get("generationConfig", {})
+        gc = payload.get("generationConfig") or {}
+        if not isinstance(gc, dict):
+            gc = {}
         req.temperature = gc.get("temperature")
         req.top_p = gc.get("topP")
         req.max_tokens = gc.get("maxOutputTokens")
@@ -1123,8 +1148,8 @@ class GeminiProtocolAdapter(BaseProtocolAdapter):
             req.stop_sequences = list(gc["stopSequences"])
 
         # System instruction
-        si = payload.get("system_instruction", {})
-        si_parts = si.get("parts", [])
+        si = payload.get("system_instruction") or {}
+        si_parts = (si.get("parts") or []) if isinstance(si, dict) else []
         if si_parts:
             req.system = "\n\n".join(p.get("text", "") for p in si_parts if "text" in p)
 
@@ -1325,26 +1350,32 @@ class GeminiProtocolAdapter(BaseProtocolAdapter):
                 else {"message": str(payload["error"])},
                 raw_response=payload,
             )
-        candidates = payload.get("candidates", [])
-        if not candidates:
+        candidates = payload.get("candidates") or []
+        if not candidates or not isinstance(candidates, list):
             return CanonicalResponse(content="", model=model or "gemini-2.5-pro")
 
-        cand = candidates[0]
-        content_obj = cand.get("content", {})
-        parts = content_obj.get("parts", [])
+        cand = candidates[0] if isinstance(candidates[0], dict) else {}
+        content_obj = cand.get("content") or {}
+        parts = (content_obj.get("parts") or []) if isinstance(content_obj, dict) else []
 
-        text_parts = [p.get("text", "") for p in parts if "text" in p and not p.get("thought")]
-        thinking_parts = [p.get("text", "") for p in parts if p.get("thought")]
+        text_parts = [
+            p.get("text", "")
+            for p in parts
+            if isinstance(p, dict) and "text" in p and not p.get("thought")
+        ]
+        thinking_parts = [
+            p.get("text", "") for p in parts if isinstance(p, dict) and p.get("thought")
+        ]
         tool_calls: list[CanonicalToolCall] = []
 
-        for idx, p in enumerate(parts):
-            if "functionCall" in p:
+        for p in parts:
+            if isinstance(p, dict) and "functionCall" in p and isinstance(p["functionCall"], dict):
                 fc = p["functionCall"]
                 name = fc.get("name", "")
                 args = fc.get("args", {})
                 tool_calls.append(
                     CanonicalToolCall(
-                        id=f"call_{name}_{idx}_{int(time.time())}",
+                        id=f"call_{uuid.uuid4().hex[:12]}",
                         name=name,
                         arguments=args if isinstance(args, dict) else {"input": args},
                         raw_arguments=json.dumps(args),
@@ -1358,15 +1389,17 @@ class GeminiProtocolAdapter(BaseProtocolAdapter):
         elif tool_calls or cf in ("TOOL_CALLS", "FUNCTION_CALL"):
             finish_reason = "tool_calls"
 
-        meta = payload.get("usageMetadata", {})
+        meta = payload.get("usageMetadata") or {}
+        if not isinstance(meta, dict):
+            meta = {}
         return CanonicalResponse(
             content="".join(text_parts) if text_parts else None,
             model=model or "gemini-2.5-pro",
             tool_calls=tool_calls,
             thinking="\n".join(thinking_parts) if thinking_parts else None,
             finish_reason=finish_reason,
-            prompt_tokens=meta.get("promptTokenCount", 0),
-            completion_tokens=meta.get("candidatesTokenCount", 0),
+            prompt_tokens=meta.get("promptTokenCount", 0) or 0,
+            completion_tokens=meta.get("candidatesTokenCount", 0) or 0,
             raw_response=payload,
         )
 
@@ -1403,25 +1436,27 @@ class GeminiProtocolAdapter(BaseProtocolAdapter):
         }
 
     def parse_chunk(self, chunk: dict[str, Any], state: StreamingState) -> CanonicalChunk:
-        candidates = chunk.get("candidates", [])
-        if not candidates:
+        candidates = chunk.get("candidates") or []
+        if not candidates or not isinstance(candidates, list):
             return CanonicalChunk(raw_chunk=chunk)
 
-        cand = candidates[0]
-        content_obj = cand.get("content", {})
-        parts = content_obj.get("parts", [])
+        cand = candidates[0] if isinstance(candidates[0], dict) else {}
+        content_obj = cand.get("content") or {}
+        parts = (content_obj.get("parts") or []) if isinstance(content_obj, dict) else []
 
         text_parts: list[str] = []
         thinking_parts: list[str] = []
         tool_deltas: list[CanonicalDeltaToolCall] = []
 
         for p in parts:
+            if not isinstance(p, dict):
+                continue
             if "text" in p:
                 if p.get("thought"):
                     thinking_parts.append(p["text"])
                 else:
                     text_parts.append(p["text"])
-            elif "functionCall" in p:
+            elif "functionCall" in p and isinstance(p["functionCall"], dict):
                 fc = p["functionCall"]
                 name = fc.get("name", "")
                 args = fc.get("args", {})
@@ -1449,14 +1484,16 @@ class GeminiProtocolAdapter(BaseProtocolAdapter):
             else:
                 finish_reason = "stop"
 
-        meta = chunk.get("usageMetadata", {})
+        meta = chunk.get("usageMetadata") or {}
+        if not isinstance(meta, dict):
+            meta = {}
         return CanonicalChunk(
             text_delta="".join(text_parts) if text_parts else None,
             thinking_delta="".join(thinking_parts) if thinking_parts else None,
             tool_call_deltas=tool_deltas,
             finish_reason=finish_reason,
-            prompt_tokens=meta.get("promptTokenCount", 0),
-            completion_tokens=meta.get("candidatesTokenCount", 0),
+            prompt_tokens=meta.get("promptTokenCount", 0) or 0,
+            completion_tokens=meta.get("candidatesTokenCount", 0) or 0,
             raw_chunk=chunk,
         )
 
@@ -1467,11 +1504,37 @@ class GeminiProtocolAdapter(BaseProtocolAdapter):
         if chunk.text_delta:
             parts.append({"text": chunk.text_delta})
         for tc in chunk.tool_call_deltas:
-            try:
-                args = json.loads(tc.arguments_delta) if tc.arguments_delta else {}
-            except Exception:
-                args = {"raw": tc.arguments_delta}
-            parts.append({"functionCall": {"name": tc.name or "tool", "args": args}})
+            if tc.name:
+                state.tool_call_names[tc.index] = tc.name
+            if tc.arguments_delta:
+                prev = state.accumulated_arguments.get(tc.index, "")
+                state.accumulated_arguments[tc.index] = prev + tc.arguments_delta
+            buf = state.accumulated_arguments.get(tc.index, "")
+            fn_name = state.tool_call_names.get(tc.index) or tc.name or "tool"
+            if buf:
+                try:
+                    args = json.loads(buf)
+                    if isinstance(args, dict):
+                        parts.append({"functionCall": {"name": fn_name, "args": args}})
+                        state.accumulated_arguments.pop(tc.index, None)
+                except Exception:
+                    if chunk.finish_reason:
+                        parts.append({"functionCall": {"name": fn_name, "args": {"raw": buf}}})
+                        state.accumulated_arguments.pop(tc.index, None)
+            elif tc.name and chunk.finish_reason:
+                parts.append({"functionCall": {"name": fn_name, "args": {}}})
+
+        if chunk.finish_reason and state.accumulated_arguments:
+            for idx, buf in list(state.accumulated_arguments.items()):
+                fn_name = state.tool_call_names.get(idx, "tool")
+                try:
+                    args = json.loads(buf)
+                    if not isinstance(args, dict):
+                        args = {"input": args}
+                except Exception:
+                    args = {"raw": buf}
+                parts.append({"functionCall": {"name": fn_name, "args": args}})
+                state.accumulated_arguments.pop(idx, None)
 
         finish_str = None
         if chunk.finish_reason == "length":
@@ -1535,54 +1598,74 @@ DEFAULT_PROVIDER_ALIASES: dict[str, str] = {
 class ProtocolRegistry:
     """Registry maintaining active protocol adapters. Open for 3rd-party extension."""
 
+    _lock: ClassVar[threading.RLock] = threading.RLock()
     _adapters: ClassVar[dict[str, BaseProtocolAdapter]] = {}
     _aliases: ClassVar[dict[str, str]] = dict(DEFAULT_PROVIDER_ALIASES)
 
     @classmethod
     def register(cls, protocol_name: str, adapter: BaseProtocolAdapter) -> None:
         """Register a protocol adapter instance."""
-        cls._adapters[protocol_name.lower().strip()] = adapter
+        with cls._lock:
+            cls._adapters[protocol_name.lower().strip()] = adapter
 
     @classmethod
     def register_alias(cls, alias: str, target_protocol: str) -> None:
         """Register an alias pointing to an existing protocol name."""
-        cls._aliases[alias.lower().strip()] = target_protocol.lower().strip()
+        alias_clean = alias.lower().strip()
+        target_clean = target_protocol.lower().strip()
+        with cls._lock:
+            if alias_clean in cls._adapters:
+                raise ValueError(
+                    f"Cannot register alias '{alias_clean}' because it is a canonical protocol."
+                )
+            if target_clean not in cls._adapters:
+                protocols_str = ", ".join(repr(p) for p in cls._adapters.keys())
+                raise ValueError(
+                    f"Unknown target protocol '{target_protocol}' for alias '{alias}'. "
+                    f"Supported canonical protocols: {protocols_str}."
+                )
+            cls._aliases[alias_clean] = target_clean
 
     @classmethod
     def reset_aliases(cls) -> None:
         """Reset provider aliases to default presets."""
-        cls._aliases = dict(DEFAULT_PROVIDER_ALIASES)
+        with cls._lock:
+            cls._aliases = dict(DEFAULT_PROVIDER_ALIASES)
 
     @classmethod
     def resolve_protocol(cls, name: str) -> str:
         """Resolve a provider or alias name to its canonical wire protocol."""
         clean = name.lower().strip()
-        return cls._aliases.get(clean, clean)
+        with cls._lock:
+            return cls._aliases.get(clean, clean)
 
     @classmethod
     def get(cls, protocol_name: str) -> BaseProtocolAdapter:
         """Retrieve an adapter by protocol or provider alias name."""
-        resolved = cls.resolve_protocol(protocol_name)
-        if resolved not in cls._adapters:
-            protocols_str = ", ".join(repr(p) for p in cls.list_protocols())
-            raise ValueError(
-                f"Unknown protocol or provider: '{protocol_name}' (resolved to '{resolved}').\n"
-                f"Supported canonical wire protocols: {protocols_str}.\n"
-                f"To route this provider, either use a canonical wire protocol or register an alias:\n"
-                f"    from agent_tool_parser import ProtocolRegistry\n"
-                f"    ProtocolRegistry.register_alias({protocol_name!r}, 'openai')  # or 'anthropic' / 'gemini'"
-            )
-        return cls._adapters[resolved]
+        with cls._lock:
+            resolved = cls.resolve_protocol(protocol_name)
+            if resolved not in cls._adapters:
+                protocols_str = ", ".join(repr(p) for p in cls._adapters.keys())
+                raise ValueError(
+                    f"Unknown protocol or provider: '{protocol_name}' (resolved to '{resolved}').\n"
+                    f"Supported canonical wire protocols: {protocols_str}.\n"
+                    f"To route this provider, either use a canonical wire protocol or register an alias:\n"
+                    f"    from agent_tool_parser import ProtocolRegistry\n"
+                    f"    ProtocolRegistry.register_alias({protocol_name!r}, 'openai')  # or 'anthropic' / 'gemini'"
+                )
+            return cls._adapters[resolved]
 
     @classmethod
     def list_protocols(cls) -> list[str]:
         """List all currently registered canonical protocol names."""
-        return list(cls._adapters.keys())
+        with cls._lock:
+            return list(cls._adapters.keys())
 
     @classmethod
     def list_aliases(cls) -> dict[str, str]:
         """List all registered provider aliases and their target protocols."""
-        return dict(cls._aliases)
+        with cls._lock:
+            return dict(cls._aliases)
 
 
 # Default built-in registrations
@@ -1620,16 +1703,21 @@ class StreamingProtocolTransformer:
         stripped = line.strip()
         if not stripped or stripped.startswith(":"):
             return [line]
-        if stripped == "data: [DONE]":
-            if self.target_adapter.protocol_name == "openai":
-                return ["data: [DONE]\n\n"]
+        if stripped.startswith("event:"):
+            if self.source_adapter.protocol_name == self.target_adapter.protocol_name:
+                return [line]
             return []
-
-        if stripped.startswith("data: "):
-            json_str = stripped[6:].strip()
+        if stripped.startswith("data:"):
+            json_str = stripped[5:].strip()
+            if json_str == "[DONE]":
+                if self.target_adapter.protocol_name == "openai":
+                    return ["data: [DONE]\n\n"]
+                return []
             try:
                 chunk_dict = json.loads(json_str)
             except Exception:
+                return [line]
+            if not isinstance(chunk_dict, dict):
                 return [line]
             out_chunks = self.transform_chunk(chunk_dict)
             lines = []
@@ -1664,7 +1752,7 @@ def translate_request(
         )
     """
     if from_format == to_format and not override_model:
-        return payload
+        return copy.deepcopy(payload)
 
     src_adapter = ProtocolRegistry.get(from_format)
     dst_adapter = ProtocolRegistry.get(to_format)
@@ -1693,7 +1781,7 @@ def translate_response(
         )
     """
     if from_format == to_format:
-        return payload
+        return copy.deepcopy(payload)
 
     src_adapter = ProtocolRegistry.get(from_format)
     dst_adapter = ProtocolRegistry.get(to_format)
@@ -1789,6 +1877,18 @@ class UniversalProtocolAdapter:
 # ============================================================================
 
 
+_HEADER_CONTROL_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
+_HEADER_KEY_SAFE_RE = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def _sanitize_header_value(val: str) -> str:
+    return _HEADER_CONTROL_RE.sub("", val)
+
+
+def _sanitize_header_key_part(key: str) -> str:
+    return _HEADER_KEY_SAFE_RE.sub("-", key)
+
+
 @dataclass
 class ToolMetadata:
     """Execution context and governance metadata for ToolCalls in A2A and MCP environments."""
@@ -1862,52 +1962,65 @@ class ToolMetadata:
 
     def to_headers(self, prefix: str = "x-a2a-") -> dict[str, str]:
         """Convert metadata into standard HTTP / A2A RPC metadata headers."""
+        clean_prefix = _sanitize_header_key_part(prefix.lower())
         headers: dict[str, str] = {}
         caller = self.caller_agent or self.owner_agent
         if caller:
-            headers[f"{prefix}caller-agent"] = caller
+            headers[f"{clean_prefix}caller-agent"] = _sanitize_header_value(str(caller))
         if self.target_agent:
-            headers[f"{prefix}target-agent"] = self.target_agent
+            headers[f"{clean_prefix}target-agent"] = _sanitize_header_value(str(self.target_agent))
         if self.task_id:
-            headers[f"{prefix}task-id"] = self.task_id
+            headers[f"{clean_prefix}task-id"] = _sanitize_header_value(str(self.task_id))
         if self.parent_call_id:
-            headers[f"{prefix}parent-call-id"] = self.parent_call_id
+            headers[f"{clean_prefix}parent-call-id"] = _sanitize_header_value(
+                str(self.parent_call_id)
+            )
         if self.category is not None:
-            headers[f"{prefix}category"] = str(self.category)
+            headers[f"{clean_prefix}category"] = _sanitize_header_value(str(self.category))
         if self.is_mutation:
-            headers[f"{prefix}is-mutation"] = "true"
+            headers[f"{clean_prefix}is-mutation"] = "true"
         if self.is_verification:
-            headers[f"{prefix}is-verification"] = "true"
+            headers[f"{clean_prefix}is-verification"] = "true"
         if self.requires_approval:
-            headers[f"{prefix}requires-approval"] = "true"
+            headers[f"{clean_prefix}requires-approval"] = "true"
         if self.idempotent:
-            headers[f"{prefix}idempotent"] = "true"
+            headers[f"{clean_prefix}idempotent"] = "true"
         if self.security_level != "standard":
-            headers[f"{prefix}security-level"] = self.security_level
+            headers[f"{clean_prefix}security-level"] = _sanitize_header_value(
+                str(self.security_level)
+            )
         if self.artifact_ids:
-            headers[f"{prefix}artifact-ids"] = ",".join(self.artifact_ids)
+            headers[f"{clean_prefix}artifact-ids"] = _sanitize_header_value(
+                ",".join(str(a) for a in self.artifact_ids)
+            )
         for k, v in self.custom_annotations.items():
-            headers[f"{prefix}meta-{k}"] = str(v)
+            safe_k = _sanitize_header_key_part(str(k).lower())
+            headers[f"{clean_prefix}meta-{safe_k}"] = _sanitize_header_value(str(v))
         return headers
 
     @classmethod
     def from_headers(cls, headers: dict[str, str], prefix: str = "x-a2a-") -> ToolMetadata:
-        """Parse ToolMetadata from incoming HTTP / A2A RPC metadata headers."""
+        """Parse ToolMetadata from incoming HTTP / A2A RPC metadata headers.
+
+        Note: Unauthenticated HTTP headers are untrusted input. Downstream servers
+        must verify caller identity or sign headers before trusting governance flags.
+        """
+        norm_prefix = prefix.lower()
         norm = {k.lower(): v for k, v in headers.items()}
-        caller = norm.get(f"{prefix}caller-agent")
-        target = norm.get(f"{prefix}target-agent")
-        task = norm.get(f"{prefix}task-id")
-        parent = norm.get(f"{prefix}parent-call-id")
-        cat = norm.get(f"{prefix}category")
-        is_mut = norm.get(f"{prefix}is-mutation", "").lower() in ("true", "1")
-        is_ver = norm.get(f"{prefix}is-verification", "").lower() in ("true", "1")
-        req_app = norm.get(f"{prefix}requires-approval", "").lower() in ("true", "1")
-        idem = norm.get(f"{prefix}idempotent", "").lower() in ("true", "1")
-        sec = norm.get(f"{prefix}security-level", "standard")
-        art_raw = norm.get(f"{prefix}artifact-ids", "")
+        caller = norm.get(f"{norm_prefix}caller-agent")
+        target = norm.get(f"{norm_prefix}target-agent")
+        task = norm.get(f"{norm_prefix}task-id")
+        parent = norm.get(f"{norm_prefix}parent-call-id")
+        cat = norm.get(f"{norm_prefix}category")
+        is_mut = norm.get(f"{norm_prefix}is-mutation", "").lower() in ("true", "1")
+        is_ver = norm.get(f"{norm_prefix}is-verification", "").lower() in ("true", "1")
+        req_app = norm.get(f"{norm_prefix}requires-approval", "").lower() in ("true", "1")
+        idem = norm.get(f"{norm_prefix}idempotent", "").lower() in ("true", "1")
+        sec = norm.get(f"{norm_prefix}security-level", "standard")
+        art_raw = norm.get(f"{norm_prefix}artifact-ids", "")
         artifacts = [a.strip() for a in art_raw.split(",") if a.strip()] if art_raw else []
 
-        meta_prefix = f"{prefix}meta-"
+        meta_prefix = f"{norm_prefix}meta-"
         custom: dict[str, Any] = {}
         for k, v in norm.items():
             if k.startswith(meta_prefix):
@@ -1967,20 +2080,30 @@ def sanitize_tool_schema_for_gemini(schema: dict[str, Any]) -> dict[str, Any]:
     if "definitions" in schema and isinstance(schema["definitions"], dict):
         defs.update(schema["definitions"])
 
-    def _resolve_and_clean(node: Any) -> Any:
+    budget = [4096]
+
+    def _resolve_and_clean(
+        node: Any, visiting: frozenset[str] = frozenset(), depth: int = 0
+    ) -> Any:
         if not isinstance(node, dict):
             return node
+        if depth >= 32 or budget[0] <= 0:
+            return {"type": "object"}
+        budget[0] -= 1
 
-        # 1. Resolve $ref if present
+        # 1. Resolve $ref if present (with cycle & type guard)
         if "$ref" in node and isinstance(node["$ref"], str):
             ref_path = node["$ref"]
             ref_key = ref_path.split("/")[-1]
-            if ref_key in defs:
+            if ref_key in visiting:
+                return {"type": "object"}
+            if ref_key in defs and isinstance(defs[ref_key], dict):
                 resolved = copy.deepcopy(defs[ref_key])
                 for k, v in node.items():
                     if k != "$ref":
                         resolved[k] = v
-                return _resolve_and_clean(resolved)
+                return _resolve_and_clean(resolved, visiting=visiting | {ref_key}, depth=depth + 1)
+            return {"type": "object"}
 
         # 2. Flatten anyOf / oneOf
         union_list = node.get("anyOf") or node.get("oneOf")
@@ -1991,7 +2114,7 @@ def sanitize_tool_schema_for_gemini(schema: dict[str, Any]) -> dict[str, Any]:
                 for k, v in node.items():
                     if k not in ("anyOf", "oneOf"):
                         primary.setdefault(k, v)
-                return _resolve_and_clean(primary)
+                return _resolve_and_clean(primary, visiting=visiting, depth=depth + 1)
             return {"type": "string"}
 
         cleaned: dict[str, Any] = {}
@@ -2012,10 +2135,11 @@ def sanitize_tool_schema_for_gemini(schema: dict[str, Any]) -> dict[str, Any]:
                 continue
             if k == "properties" and isinstance(v, dict):
                 cleaned["properties"] = {
-                    prop_name: _resolve_and_clean(prop_val) for prop_name, prop_val in v.items()
+                    prop_name: _resolve_and_clean(prop_val, visiting=visiting, depth=depth + 1)
+                    for prop_name, prop_val in v.items()
                 }
             elif k == "items" and isinstance(v, dict):
-                cleaned["items"] = _resolve_and_clean(v)
+                cleaned["items"] = _resolve_and_clean(v, visiting=visiting, depth=depth + 1)
             elif k == "type" and isinstance(v, list):
                 types = [t for t in v if t != "null"]
                 cleaned["type"] = types[0] if types else "string"
@@ -2048,18 +2172,30 @@ def sanitize_tool_schema_for_openai(schema: dict[str, Any], strict: bool = False
     if not strict:
         return res
 
-    def _apply_strict(node: Any) -> None:
-        if not isinstance(node, dict):
+    def _apply_strict(node: Any, depth: int = 0) -> None:
+        if not isinstance(node, dict) or depth >= 32:
             return
-        if node.get("type") == "object":
+        if node.get("type") == "object" or "properties" in node:
             node["additionalProperties"] = False
             props = node.get("properties", {})
             if isinstance(props, dict):
                 node["required"] = list(props.keys())
                 for prop_val in props.values():
-                    _apply_strict(prop_val)
+                    _apply_strict(prop_val, depth + 1)
         elif node.get("type") == "array" and "items" in node:
-            _apply_strict(node["items"])
+            _apply_strict(node["items"], depth + 1)
+
+        for key in ("$defs", "definitions"):
+            sub_defs = node.get(key)
+            if isinstance(sub_defs, dict):
+                for d_val in sub_defs.values():
+                    _apply_strict(d_val, depth + 1)
+
+        for union_key in ("anyOf", "oneOf", "allOf"):
+            sub_list = node.get(union_key)
+            if isinstance(sub_list, list):
+                for item in sub_list:
+                    _apply_strict(item, depth + 1)
 
     _apply_strict(res)
     return res
@@ -2199,7 +2335,7 @@ def _extract_canonical_tool_calls(
     canonical_calls: list[CanonicalToolCall] = []
 
     if src in ("raw", "text") or isinstance(calls, str):
-        from agent_tool_parser.parser import try_parse_tool_calls
+        from agent_tool_parser import try_parse_tool_calls
 
         parsed = try_parse_tool_calls(calls) if isinstance(calls, str) else []
         for idx, tc in enumerate(parsed):
@@ -2380,7 +2516,9 @@ def convert_tool_calls(
                 "type": "function",
                 "function": {
                     "name": tc.name,
-                    "arguments": tc.raw_arguments or json.dumps(tc.arguments),
+                    "arguments": json.dumps(tc.arguments)
+                    if tc.arguments
+                    else (tc.raw_arguments or "{}"),
                 },
             }
             for tc in canonical_calls
@@ -2524,7 +2662,7 @@ def to_mcp_tool_call(output: str | dict[str, Any]) -> dict[str, Any]:
             return calls[0]
         return {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "", "arguments": {}}}
     elif isinstance(output, dict):
-        calls = convert_tool_calls([output], from_format="openai", to_format="mcp")
+        calls = convert_tool_calls([output], from_format="auto", to_format="mcp")
         if calls:
             return calls[0]
         name = output.get("name", "")

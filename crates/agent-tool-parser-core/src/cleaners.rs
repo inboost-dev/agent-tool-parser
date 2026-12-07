@@ -11,23 +11,12 @@ static THINK_OPEN_RE: Lazy<Regex> =
 static THINK_CLOSE_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)</[｜|]?(?:think|thought|reasoning)[｜|]?>").unwrap());
 
-static TOOL_START_CANDIDATES: &[&str] = &[
-    "<tool_call",
-    "<tool_calls",
-    "<tools",
-    "<tool",
-    "<invoke",
-    "<dsml",
-    "<call",
-    "<tool_use",
-    "<ant_tool_use",
-    "<action_start",
-    "<action_name",
-    "<python_tag",
-    "```",
-    "action:",
-    "✿function✿",
-];
+static TOOL_START_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)(?:<tool_call|<tool_calls|<tools|<tool|<invoke|<dsml|<call|<tool_use|<ant_tool_use|<action_start|<action_name|<python_tag|```|action:|✿function✿)"
+    )
+    .unwrap()
+});
 
 static CDATA_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?s)<!\[CDATA\[(.*?)(?:\]\]>|$)").unwrap());
@@ -96,39 +85,46 @@ pub fn strip_thinking(text: &str) -> String {
     if !text.contains('<') {
         return text.to_string();
     }
-    if let Some(open_m) = THINK_OPEN_RE.find(text) {
-        let after_open = &text[open_m.end()..];
+
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut stripped_any = false;
+
+    while let Some(open_m) = THINK_OPEN_RE.find(&text[cursor..]) {
+        let abs_open_start = cursor + open_m.start();
+        let abs_open_end = cursor + open_m.end();
+        let after_open = &text[abs_open_end..];
+
         // 1. Look for explicit closing tag
         if let Some(close_m) = THINK_CLOSE_RE.find(after_open) {
-            let before = &text[..open_m.start()];
-            let after = &after_open[close_m.end()..];
-            let result = format!("{}{}", before, after);
-            if THINK_OPEN_RE.is_match(&result) {
-                return strip_thinking(&result);
-            }
-            return result.trim().to_string();
+            out.push_str(&text[cursor..abs_open_start]);
+            cursor = abs_open_end + close_m.end();
+            stripped_any = true;
+            continue;
         }
-        // 2. No closing tag: find first tool candidate
-        let lower = after_open.to_lowercase();
-        let mut min_pos: Option<usize> = None;
-        for &cand in TOOL_START_CANDIDATES {
-            if let Some(pos) = lower.find(cand) {
-                if min_pos.is_none_or(|p| pos < p) {
-                    min_pos = Some(pos);
-                }
-            }
+
+        // 2. No closing tag: find first tool candidate directly on `after_open`
+        if let Some(tool_m) = TOOL_START_RE.find(after_open) {
+            out.push_str(&text[cursor..abs_open_start]);
+            out.push_str(&after_open[tool_m.start()..]);
+            return out.trim().to_string();
         }
-        if let Some(pos) = min_pos {
-            let before = &text[..open_m.start()];
-            let after = &after_open[pos..];
-            return format!("{}{}", before, after).trim().to_string();
+
+        let before = text[cursor..abs_open_start].trim();
+        if !before.is_empty() || !out.is_empty() {
+            out.push_str(&text[cursor..abs_open_start]);
+            return out.trim().to_string();
         }
-        let before = text[..open_m.start()].trim();
-        if !before.is_empty() {
-            return before.to_string();
-        }
+
+        // Preserve unclosed <think> if nothing precedes it and no tool candidate follows
+        return text.to_string();
     }
-    text.to_string()
+
+    if !stripped_any {
+        return text.to_string();
+    }
+    out.push_str(&text[cursor..]);
+    out.trim().to_string()
 }
 
 /// Cleans an extracted XML/DSML parameter value.
@@ -253,7 +249,8 @@ fn is_valid_closing_quote(
             let quote = chars[k].1;
             k += 1;
             let mut escape = false;
-            while k < chars.len() {
+            let key_limit = (k + 256).min(chars.len());
+            while k < key_limit {
                 let c = chars[k].1;
                 if c == '\\' && !escape {
                     escape = true;
